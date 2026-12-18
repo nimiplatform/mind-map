@@ -56,6 +56,14 @@
           <span class="icon iconfont iconlingcunwei"></span>
           <span class="text">{{ $t('toolbar.saveAs') }}</span>
         </div>
+        <div
+          class="toolbarBtn"
+          data-testid="nimi-library-toolbar-btn"
+          @click="$bus.$emit('show_nimi_library')"
+        >
+          <span class="icon el-icon-folder-opened" style="font-size: 16px;"></span>
+          <span class="text">{{ $t('nimi.libraryBtn') }}</span>
+        </div>
         <div class="toolbarBtn" @click="$bus.$emit('showImport')">
           <span class="icon iconfont icondaoru"></span>
           <span class="text">{{ $t('toolbar.import') }}</span>
@@ -154,6 +162,7 @@ import { mapState } from 'vuex'
 import { Notification } from 'element-ui'
 import exampleData from 'simple-mind-map/example/exampleData'
 import { getData } from '../../../api'
+import { setActiveLibraryMap } from '@/nimi/map-storage'
 import ToolbarNodeBtnList from './ToolbarNodeBtnList.vue'
 import { throttle, isMobile } from 'simple-mind-map/src/utils/index'
 
@@ -426,6 +435,7 @@ export default {
       let fileReader = new FileReader()
       fileReader.onload = async () => {
         this.$store.commit('setIsHandleLocalFile', true)
+        setActiveLibraryMap(null)
         this.setData(fileReader.result)
         Notification.closeAll()
         Notification({

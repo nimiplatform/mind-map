@@ -181,6 +181,7 @@
       <div
         v-if="item === 'ai'"
         class="toolbarBtn"
+        data-testid="nimi-ai-toolbar-btn"
         :class="{
           disabled: hasGeneralization
         }"

@@ -1,0 +1,52 @@
+{
+  "name": "simple-mind-map-nimi",
+  "version": "0.14.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "dev": "nimi-app dev --shell electron",
+    "dev:shell": "nimi-app dev",
+    "dev:web": "vite --host 127.0.0.1 --port 4417 --strictPort",
+    "dev:renderer": "vite --host 127.0.0.1 --port 4417 --strictPort",
+    "build": "vite build",
+    "build:web": "vite build --mode web",
+    "build:web:release": "vite build --mode web-release",
+    "test": "vitest run",
+    "test:app": "vitest run",
+    "sync": "nimi-app sync",
+    "check": "nimi-app check",
+    "pack": "nimi-app pack"
+  },
+  "dependencies": {
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0",
+    "@toast-ui/editor": "^3.1.5",
+    "codemirror": "^5.65.16",
+    "element-ui": "^2.15.1",
+    "highlight.js": "^10.7.3",
+    "katex": "^0.16.9",
+    "markdown-it": "^13.0.1",
+    "markdown-it-checkbox": "^1.1.0",
+    "simple-mind-map": "workspace:*",
+    "simple-mind-map-plugin-themes": "^1.0.1",
+    "v-viewer": "^1.6.4",
+    "viewerjs": "^1.11.6",
+    "vue": "^2.7.16",
+    "vue-i18n": "^8.27.2",
+    "vue-router": "^3.5.1",
+    "vuex": "^3.6.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1",
+    "@types/node": "^24.19.5",
+    "@vitejs/plugin-vue2": "^2.3.4",
+    "jsdom": "^27.0.0",
+    "less": "^4.2.0",
+    "typescript": "^6.0.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  }
+}

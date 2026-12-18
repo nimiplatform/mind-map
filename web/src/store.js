@@ -4,6 +4,8 @@ import { storeLocalConfig } from '@/api'
 
 Vue.use(Vuex)
 
+const LEGACY_AI_CONFIG_KEYS = new Set(['api', 'key', 'model', 'port', 'method'])
+
 const store = new Vuex.Store({
   state: {
     isHandleLocalFile: false, // 是否操作的是本地文件
@@ -27,13 +29,6 @@ const store = new Vuex.Store({
     isSourceCodeEdit: false, // 是否是源码编辑模式
     extraTextOnExport: '', // 导出时底部添加的文字
     isDragOutlineTreeNode: false, // 当前是否正在拖拽大纲树的节点
-    aiConfig: {
-      api: 'http://ark.cn-beijing.volces.com/api/v3/chat/completions',
-      key: '',
-      model: '',
-      port: 3456,
-      method: 'POST'
-    },
     // 扩展主题列表
     extendThemeGroupList: [],
     // 内置背景图片
@@ -47,17 +42,13 @@ const store = new Vuex.Store({
 
     // 设置本地配置
     setLocalConfig(state, data) {
-      const aiConfigKeys = Object.keys(state.aiConfig)
       Object.keys(data).forEach(key => {
-        if (aiConfigKeys.includes(key)) {
-          state.aiConfig[key] = data[key]
-        } else {
+        if (!LEGACY_AI_CONFIG_KEYS.has(key)) {
           state.localConfig[key] = data[key]
         }
       })
       storeLocalConfig({
-        ...state.localConfig,
-        ...state.aiConfig
+        ...state.localConfig
       })
     },
 

@@ -109,6 +109,9 @@
       <div class="item" @click="aiCreate" v-if="enableAi">
         <span class="name">{{ $t('contextmenu.aiCreate') }}</span>
       </div>
+      <div class="item" @click="aiNodeArtwork" v-if="enableAi">
+        <span class="name">{{ $t('nimi.artworkMenuItem') }}</span>
+      </div>
     </template>
     <template v-if="type === 'svg'">
       <div class="item" @click="exec('RETURN_CENTER')">
@@ -512,6 +515,12 @@ export default {
     // AI续写
     aiCreate() {
       this.$bus.$emit('ai_create_part', this.node)
+      this.hide()
+    },
+
+    // AI节点配图
+    aiNodeArtwork() {
+      this.$bus.$emit('ai_node_artwork', this.node)
       this.hide()
     }
   }

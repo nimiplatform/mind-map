@@ -2,13 +2,34 @@ import exampleData from 'simple-mind-map/example/exampleData'
 import { simpleDeepClone } from 'simple-mind-map/src/utils/index'
 import Vue from 'vue'
 import vuexStore from '@/store'
+import {
+  getActiveLibraryMapData,
+  getActiveLibraryMapId,
+  updateActiveLibraryMapInMemory
+} from '@/nimi/map-storage'
 
-const SIMPLE_MIND_MAP_DATA = 'SIMPLE_MIND_MAP_DATA'
+export const SIMPLE_MIND_MAP_DATA = 'SIMPLE_MIND_MAP_DATA'
 const SIMPLE_MIND_MAP_CONFIG = 'SIMPLE_MIND_MAP_CONFIG'
 const SIMPLE_MIND_MAP_LANG = 'SIMPLE_MIND_MAP_LANG'
 const SIMPLE_MIND_MAP_LOCAL_CONFIG = 'SIMPLE_MIND_MAP_LOCAL_CONFIG'
 
 let mindMapData = null
+
+export const getGuestRawData = () => {
+  return localStorage.getItem(SIMPLE_MIND_MAP_DATA)
+}
+
+export const getGuestData = () => {
+  const store = getGuestRawData()
+  if (store === null) {
+    return simpleDeepClone(exampleData)
+  }
+  try {
+    return JSON.parse(store)
+  } catch (error) {
+    return simpleDeepClone(exampleData)
+  }
+}
 
 // 获取缓存的思维导图数据
 export const getData = () => {
@@ -21,38 +42,46 @@ export const getData = () => {
   if (vuexStore.state.isHandleLocalFile) {
     return Vue.prototype.getCurrentData()
   }
-  let store = localStorage.getItem(SIMPLE_MIND_MAP_DATA)
-  if (store === null) {
-    return simpleDeepClone(exampleData)
-  } else {
-    try {
-      return JSON.parse(store)
-    } catch (error) {
-      return simpleDeepClone(exampleData)
+  // Strict guest-draft isolation: when editing a Nimi PC Library map, return its in-memory copy
+  // rather than mixing with the local guest draft.
+  if (getActiveLibraryMapId() !== null) {
+    const activeData = getActiveLibraryMapData()
+    if (activeData) {
+      return simpleDeepClone(activeData)
+    }
+    if (typeof Vue.prototype.getCurrentData === 'function') {
+      return Vue.prototype.getCurrentData()
     }
   }
+  return getGuestData()
 }
 
 // 存储思维导图数据
 export const storeData = data => {
   try {
-    let originData = null
     if (window.takeOverApp) {
-      originData = mindMapData
-    } else {
-      originData = getData()
+      let originData = mindMapData || {}
+      originData = {
+        ...originData,
+        ...data
+      }
+      mindMapData = originData
+      window.takeOverAppMethods.saveMindMapData(originData)
+      return
     }
+    // Strict guest-draft isolation: never overwrite guest localStorage when viewing/editing
+    // an authenticated Nimi PC Library map.
+    if (getActiveLibraryMapId() !== null) {
+      updateActiveLibraryMapInMemory(data)
+      return
+    }
+    let originData = getData()
     if (!originData) {
       originData = {}
     }
     originData = {
       ...originData,
       ...data
-    }
-    if (window.takeOverApp) {
-      mindMapData = originData
-      window.takeOverAppMethods.saveMindMapData(originData)
-      return
     }
     Vue.prototype.$bus.$emit('write_local_file', originData)
     if (vuexStore.state.isHandleLocalFile) {
@@ -61,7 +90,7 @@ export const storeData = data => {
     localStorage.setItem(SIMPLE_MIND_MAP_DATA, JSON.stringify(originData))
   } catch (error) {
     console.log(error)
-    if ('exceeded') {
+    if (error && String(error).toLowerCase().includes('quota')) {
       Vue.prototype.$bus.$emit('localStorageExceeded')
     }
   }

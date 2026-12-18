@@ -22,6 +22,19 @@
         @keydown.native.stop
       ></el-input>
     </div>
+    <div class="title">{{ $t('nimi.tabArtwork') }}</div>
+    <div class="inputBox">
+      <el-button
+        size="mini"
+        type="primary"
+        plain
+        data-testid="node-image-nimi-ai-btn"
+        @click="openNimiArtwork"
+      >
+        <span class="iconfont iconAIshengcheng" style="margin-right: 4px;"></span>
+        {{ $t('nimi.generateWithNimiAi') }}
+      </el-button>
+    </div>
     <div class="title">可选</div>
     <div class="inputBox">
       <span class="label">{{ $t('nodeImage.imgTitle') }}</span>
@@ -88,6 +101,12 @@ export default {
     cancel() {
       this.dialogVisible = false
       this.reset()
+    },
+
+    openNimiArtwork() {
+      const target = this.activeNodes && this.activeNodes[0] ? this.activeNodes[0] : null
+      this.cancel()
+      this.$bus.$emit('ai_node_artwork', target)
     },
 
     reset() {

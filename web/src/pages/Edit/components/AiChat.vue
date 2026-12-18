@@ -1,14 +1,11 @@
 <template>
   <Sidebar ref="sidebar" :title="$t('ai.chatTitle')">
-    <div class="aiChatBox" :class="{ isDark: isDark }">
+    <div class="aiChatBox" :class="{ isDark: isDark }" data-testid="nimi-ai-chat-sidebar">
       <div class="chatHeader">
+        <nimi-model-pill slot-id="main"></nimi-model-pill>
         <el-button size="mini" @click="clear">
           <span class="el-icon-delete"></span>
           {{ $t('ai.clearRecords') }}
-        </el-button>
-        <el-button size="mini" @click="modifyAiConfig">
-          <span class="el-icon-edit"></span>
-          {{ $t('ai.modifyAIConfiguration') }}
         </el-button>
       </div>
       <div class="chatResBox customScrollbar" ref="chatResBoxRef">
@@ -29,6 +26,16 @@
               <span class="icon iconfont iconAIshengcheng"></span>
             </div>
             <div class="content" v-html="item.content"></div>
+            <div v-if="item.canApply && !isCreating" class="applyRow">
+              <el-button
+                size="mini"
+                type="primary"
+                plain
+                @click="applyMessageOutline(item.rawText)"
+              >
+                {{ $t('nimi.applyOutlineBtn') }}
+              </el-button>
+            </div>
           </div>
         </div>
       </div>
@@ -62,6 +69,13 @@ import Sidebar from './Sidebar.vue'
 import { mapState } from 'vuex'
 import { createUid } from 'simple-mind-map/src/utils'
 import MarkdownIt from 'markdown-it'
+import { onNimiSessionCleared } from '@/nimi/runtime'
+import {
+  extractMindMapOutline,
+  looksLikeMarkdownOutline,
+  parseFullMindMapMarkdown,
+  streamMindMapChat
+} from '@/nimi/ai-client'
 
 let md = null
 
@@ -69,11 +83,19 @@ export default {
   components: {
     Sidebar
   },
+  props: {
+    mindMap: {
+      type: Object,
+      default: null
+    }
+  },
   data() {
     return {
       text: '',
       chatList: [],
-      isCreating: false
+      isCreating: false,
+      abortController: null,
+      unsubCleared: null
     }
   },
   computed: {
@@ -84,83 +106,145 @@ export default {
   },
   watch: {
     activeSidebar(val) {
-      if (val === 'ai') {
-        this.$refs.sidebar.show = true
-      } else {
-        this.$refs.sidebar.show = false
+      if (this.$refs.sidebar) {
+        this.$refs.sidebar.show = val === 'ai'
       }
     }
   },
-  created() {},
-  beforeDestroy() {},
+  created() {
+    this.unsubCleared = onNimiSessionCleared(() => {
+      this.stop()
+    })
+  },
+  beforeDestroy() {
+    this.stop()
+    if (this.unsubCleared) this.unsubCleared()
+  },
   methods: {
     onKeydown(e) {
-      if (e.keyCode === 13) {
-        if (!e.shiftKey) {
-          e.preventDefault()
-          this.send()
-        } else {
-        }
+      e.stopPropagation()
+      if (e.keyCode === 13 && !e.shiftKey) {
+        e.preventDefault()
+        void this.send()
       }
     },
 
-    send() {
+    async send() {
       if (this.isCreating) return
       const text = this.text.trim()
       if (!text) {
         return
       }
       this.text = ''
-      const historyUserMsgList = this.chatList
-        .filter(item => {
-          return item.type === 'user'
-        })
-        .map(item => {
-          return item.content
-        })
-      this.chatList.push({
+
+      const history = [
+        ...this.chatList
+          .filter(item => item.rawText && item.rawText.trim())
+          .map(item => ({
+            role: item.type === 'user' ? 'user' : 'assistant',
+            text: item.rawText
+          })),
+        { role: 'user', text }
+      ]
+
+      const userItem = {
         id: createUid(),
         type: 'user',
-        content: text
-      })
-      this.chatList.push({
+        content: text,
+        rawText: text,
+        canApply: false
+      }
+      const aiItem = {
         id: createUid(),
         type: 'ai',
-        content: ''
-      })
+        content: '',
+        rawText: '',
+        canApply: false
+      }
+      this.chatList.push(userItem, aiItem)
       this.isCreating = true
-      const textList = [...historyUserMsgList, text]
-      this.$bus.$emit(
-        'ai_chat',
-        textList,
-        res => {
+
+      const controller = new AbortController()
+      this.abortController = controller
+      const currentOutline = this.mindMap?.getData
+        ? extractMindMapOutline(this.mindMap.getData(), 80)
+        : ''
+
+      const result = await streamMindMapChat({
+        history,
+        mapOutline: currentOutline,
+        language: this.$i18n.locale,
+        signal: controller.signal,
+        onDelta: accumulated => {
           if (!md) {
             md = new MarkdownIt()
           }
-          this.chatList[this.chatList.length - 1].content = md.render(res)
-          this.$refs.chatResBoxRef.scrollTop = this.$refs.chatResBoxRef.scrollHeight
-        },
-        () => {
-          this.isCreating = false
-        },
-        () => {
-          this.isCreating = false
-          this.$message.error(this.$t('ai.generationFailed'))
+          aiItem.rawText = accumulated
+          aiItem.content = md.render(accumulated)
+          this.$nextTick(() => {
+            if (this.$refs.chatResBoxRef) {
+              this.$refs.chatResBoxRef.scrollTop = this.$refs.chatResBoxRef.scrollHeight
+            }
+          })
         }
-      )
+      })
+
+      if (this.abortController === controller) {
+        this.abortController = null
+      }
+      this.isCreating = false
+
+      if (result.status === 'connection-required') {
+        // Restore user input and remove empty pending turn; Nimi Shell opened Nimi Center.
+        this.chatList = this.chatList.filter(item => item.id !== userItem.id && item.id !== aiItem.id)
+        this.text = text
+        return
+      }
+      if (result.status === 'cancelled') {
+        if (!aiItem.rawText) {
+          this.chatList = this.chatList.filter(item => item.id !== aiItem.id)
+        }
+        return
+      }
+      if (result.status === 'error') {
+        if (!aiItem.rawText) {
+          this.chatList = this.chatList.filter(item => item.id !== aiItem.id)
+        }
+        this.$message.error(result.message || this.$t('ai.generationFailed'))
+        return
+      }
+
+      if (!md) {
+        md = new MarkdownIt()
+      }
+      aiItem.rawText = result.text
+      aiItem.content = md.render(result.text)
+      aiItem.canApply = looksLikeMarkdownOutline(result.text)
+    },
+
+    applyMessageOutline(rawText) {
+      if (!this.mindMap) return
+      const treeData = parseFullMindMapMarkdown(rawText)
+      if (!treeData) {
+        this.$message.warning(this.$t('ai.generationFailed'))
+        return
+      }
+      this.mindMap.updateData(treeData)
+      this.mindMap?.view?.fit?.()
+      this.$message.success(this.$t('nimi.appliedToCanvas'))
     },
 
     stop() {
-      this.$bus.$emit('ai_chat_stop')
+      if (this.abortController) {
+        this.abortController.abort()
+        this.abortController = null
+      }
       this.isCreating = false
     },
 
     clear() {
+      this.stop()
       this.chatList = []
-    },
-
-    modifyAiConfig() {
-      this.$bus.$emit('showAiConfigDialog')
     }
   }
 }
@@ -175,14 +259,33 @@ export default {
   flex-direction: column;
 
   &.isDark {
+    .chatHeader {
+      border-bottom-color: hsla(0, 0%, 100%, 0.1);
+    }
+
+    .chatResBox .chatItem .chatItemInner /deep/ .content {
+      color: hsla(0, 0%, 100%, 0.88);
+    }
+
+    .chatInputBox {
+      border-top-color: hsla(0, 0%, 100%, 0.1);
+
+      textarea {
+        background-color: #262a2e;
+        color: hsla(0, 0%, 100%, 0.9);
+      }
+    }
   }
 
   .chatHeader {
-    height: 50px;
+    min-height: 50px;
     border-bottom: 1px solid #e8e8e8;
     display: flex;
     align-items: center;
-    padding: 0 12px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
   }
 
   .chatResBox {
@@ -257,6 +360,12 @@ export default {
           }
         }
 
+        .applyRow {
+          margin-top: 10px;
+          display: flex;
+          justify-content: flex-end;
+        }
+
         /deep/ .content {
           width: 100%;
           overflow: hidden;
@@ -278,8 +387,8 @@ export default {
           h4,
           h5,
           h6 {
-            margin-top: 24px;
-            margin-bottom: 16px;
+            margin-top: 16px;
+            margin-bottom: 10px;
           }
 
           code {

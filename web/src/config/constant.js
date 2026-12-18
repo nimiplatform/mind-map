@@ -1,19 +1,34 @@
+import logicalStructureImg from '../assets/img/structures/logicalStructure.jpg'
+import logicalStructureLeftImg from '../assets/img/structures/logicalStructureLeft.jpg'
+import mindMapImg from '../assets/img/structures/mindMap.jpg'
+import organizationStructureImg from '../assets/img/structures/organizationStructure.jpg'
+import catalogOrganizationImg from '../assets/img/structures/catalogOrganization.jpg'
+import timelineImg from '../assets/img/structures/timeline.jpg'
+import timeline2Img from '../assets/img/structures/timeline2.jpg'
+import fishboneImg from '../assets/img/structures/fishbone.jpg'
+import fishbone2Img from '../assets/img/structures/fishbone2.jpg'
+import rightFishboneImg from '../assets/img/structures/rightFishbone.jpg'
+import rightFishbone2Img from '../assets/img/structures/rightFishbone2.jpg'
+import verticalTimelineImg from '../assets/img/structures/verticalTimeline.jpg'
+import verticalTimeline2Img from '../assets/img/structures/verticalTimeline2.jpg'
+import verticalTimeline3Img from '../assets/img/structures/verticalTimeline3.jpg'
+
 //  布局结构图片映射
 export const layoutImgMap = {
-  logicalStructure: require('../assets/img/structures/logicalStructure.jpg'),
-  logicalStructureLeft: require('../assets/img/structures/logicalStructureLeft.jpg'),
-  mindMap: require('../assets/img/structures/mindMap.jpg'),
-  organizationStructure: require('../assets/img/structures/organizationStructure.jpg'),
-  catalogOrganization: require('../assets/img/structures/catalogOrganization.jpg'),
-  timeline: require('../assets/img/structures/timeline.jpg'),
-  timeline2: require('../assets/img/structures/timeline2.jpg'),
-  fishbone: require('../assets/img/structures/fishbone.jpg'),
-  fishbone2: require('../assets/img/structures/fishbone2.jpg'),
-  rightFishbone: require('../assets/img/structures/rightFishbone.jpg'),
-  rightFishbone2: require('../assets/img/structures/rightFishbone2.jpg'),
-  verticalTimeline: require('../assets/img/structures/verticalTimeline.jpg'),
-  verticalTimeline2: require('../assets/img/structures/verticalTimeline2.jpg'),
-  verticalTimeline3: require('../assets/img/structures/verticalTimeline3.jpg')
+  logicalStructure: logicalStructureImg,
+  logicalStructureLeft: logicalStructureLeftImg,
+  mindMap: mindMapImg,
+  organizationStructure: organizationStructureImg,
+  catalogOrganization: catalogOrganizationImg,
+  timeline: timelineImg,
+  timeline2: timeline2Img,
+  fishbone: fishboneImg,
+  fishbone2: fishbone2Img,
+  rightFishbone: rightFishboneImg,
+  rightFishbone2: rightFishbone2Img,
+  verticalTimeline: verticalTimelineImg,
+  verticalTimeline2: verticalTimeline2Img,
+  verticalTimeline3: verticalTimeline3Img
 }
 
 // 公式列表

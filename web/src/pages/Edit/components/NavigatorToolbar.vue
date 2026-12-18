@@ -104,17 +104,13 @@
             <span class="iconfont iconAIshengcheng"></span>
             {{ $t('navigatorToolbar.ai') }}
           </el-dropdown-item>
-          <el-dropdown-item command="client">
-            <span class="iconfont iconxiazai"></span>
-            {{ $t('navigatorToolbar.downloadClient') }}
+          <el-dropdown-item command="nimiLibrary">
+            <span class="el-icon-folder-opened"></span>
+            {{ $t('nimi.libraryTitle') }}
           </el-dropdown-item>
           <el-dropdown-item command="github">
             <span class="iconfont icongithub"></span>
             Github
-          </el-dropdown-item>
-          <el-dropdown-item command="site">
-            <span class="iconfont iconwangzhan"></span>
-            {{ $t('navigatorToolbar.site') }}
           </el-dropdown-item>
           <el-dropdown-item disabled
             >{{ $t('navigatorToolbar.current') }}v{{
@@ -209,11 +205,14 @@ export default {
       } else if (command === 'aiChat') {
         this.setActiveSidebar('ai')
         return
+      } else if (command === 'nimiLibrary') {
+        this.$bus.$emit('show_nimi_library')
+        return
       }
       let url = ''
       switch (command) {
         case 'github':
-          url = 'https://github.com/wanglin2/mind-map'
+          url = 'https://github.com/nimiplatform/mind-map'
           break
         case 'helpDoc':
           url = 'https://wanglin2.github.io/mind-map-docs/help/help1.html'

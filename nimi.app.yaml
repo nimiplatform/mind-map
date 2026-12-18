@@ -1,0 +1,58 @@
+schema_version: 2
+app_id: io.github.nimiplatform.simple-mind-map
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Simple Mind Map
+    summary: Feature-rich open-source mind mapping studio with multiple layouts, themes, outline/formula/sticker nodes, XMind/Markdown/PNG/SVG/PDF export, Nimi AI generation & branch expansion, optional AI node artwork, and Nimi PC Mind Map Library.
+  zh:
+    display_name: 思绪思维导图
+    summary: 功能丰富的开源思维导图工作室，内置多种布局结构、主题、大纲、数学公式与图标贴纸，支持 XMind/Markdown/PNG/SVG/PDF 导出、Nimi AI 生成与分支续写、可选 AI 节点配图及 Nimi PC 导图库。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: simple-mind-map
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: main
+    capability_contract: text.generate
+    label: AI Mind Map Architect
+    description: Generate complete mind maps from a topic or pasted document, expand any selected branch with child nodes, chat about the map, and summarize or reorganize the active mind map.
+    required: true
+  - slot_id: illustration
+    capability_contract: image.generate
+    label: AI Node Cover & Visual Illustrator
+    description: Optional AI artwork generator that creates visual cover illustrations for the selected mind-map node via image.generate.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4417
+  web:
+    command: pnpm run dev:web
+    local_port: 4417
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/mind-map
+  support_url: https://github.com/nimiplatform/mind-map/issues

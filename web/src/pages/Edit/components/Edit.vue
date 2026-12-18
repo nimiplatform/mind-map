@@ -51,7 +51,8 @@
     ></NodeImgPlacementToolbar>
     <NodeNoteSidebar v-if="mindMap" :mindMap="mindMap"></NodeNoteSidebar>
     <AiCreate v-if="mindMap && enableAi" :mindMap="mindMap"></AiCreate>
-    <AiChat v-if="enableAi"></AiChat>
+    <AiChat v-if="enableAi" :mindMap="mindMap"></AiChat>
+    <NimiLibraryDialog v-if="mindMap" :mindMap="mindMap"></NimiLibraryDialog>
     <div
       class="dragMask"
       v-if="showDragMask"
@@ -101,7 +102,9 @@ import ShortcutKey from './ShortcutKey.vue'
 import Contextmenu from './Contextmenu.vue'
 import RichTextToolbar from './RichTextToolbar.vue'
 import NodeNoteContentShow from './NodeNoteContentShow.vue'
-import { getData, getConfig, storeData } from '@/api'
+import { getData, getGuestData, getConfig, storeData } from '@/api'
+import { onNimiSessionCleared } from '@/nimi/runtime'
+import { getActiveLibraryMapId, subscribeMapLibraryCache } from '@/nimi/map-storage'
 import Navigator from './Navigator.vue'
 import NodeImgPreview from './NodeImgPreview.vue'
 import SidebarTrigger from './SidebarTrigger.vue'
@@ -126,6 +129,8 @@ import NodeImgPlacementToolbar from './NodeImgPlacementToolbar.vue'
 import NodeNoteSidebar from './NodeNoteSidebar.vue'
 import AiCreate from './AiCreate.vue'
 import AiChat from './AiChat.vue'
+import NimiLibraryDialog from './NimiLibraryDialog.vue'
+import defaultNodeImageUrl from '../../../assets/img/图片加载失败.svg'
 
 // 注册插件
 MindMap.usePlugin(MiniMap)
@@ -185,7 +190,8 @@ export default {
     NodeImgPlacementToolbar,
     NodeNoteSidebar,
     AiCreate,
-    AiChat
+    AiChat,
+    NimiLibraryDialog
   },
   data() {
     return {
@@ -195,7 +201,11 @@ export default {
       mindMapConfig: {},
       prevImg: '',
       storeConfigTimer: null,
-      showDragMask: false
+      showDragMask: false,
+      viewingNimiLibraryMap: false,
+      suppressNextSaveCount: 0,
+      unsubNimiCleared: null,
+      unsubNimiLibraryCache: null
     }
   },
   computed: {
@@ -235,6 +245,7 @@ export default {
     this.$bus.$on('paddingChange', this.onPaddingChange)
     this.$bus.$on('export', this.export)
     this.$bus.$on('setData', this.setData)
+    this.$bus.$on('load_nimi_map_data', this.handleLoadNimiMapData)
     this.$bus.$on('startTextEdit', this.handleStartTextEdit)
     this.$bus.$on('endTextEdit', this.handleEndTextEdit)
     this.$bus.$on('createAssociativeLine', this.handleCreateLineFromActiveNode)
@@ -244,13 +255,25 @@ export default {
     this.$bus.$on('localStorageExceeded', this.onLocalStorageExceeded)
     window.addEventListener('resize', this.handleResize)
     this.$bus.$on('showDownloadTip', this.showDownloadTip)
-    this.webTip()
+    this.unsubNimiLibraryCache = subscribeMapLibraryCache(() => {
+      if (getActiveLibraryMapId() !== null) {
+        this.viewingNimiLibraryMap = true
+      }
+    })
+    this.unsubNimiCleared = onNimiSessionCleared(() => {
+      if (this.viewingNimiLibraryMap) {
+        this.viewingNimiLibraryMap = false
+        this.handleLoadNimiMapData(getGuestData())
+        this.$message.info(this.$t('nimi.restoredGuestTip'))
+      }
+    })
   },
   beforeDestroy() {
     this.$bus.$off('execCommand', this.execCommand)
     this.$bus.$off('paddingChange', this.onPaddingChange)
     this.$bus.$off('export', this.export)
     this.$bus.$off('setData', this.setData)
+    this.$bus.$off('load_nimi_map_data', this.handleLoadNimiMapData)
     this.$bus.$off('startTextEdit', this.handleStartTextEdit)
     this.$bus.$off('endTextEdit', this.handleEndTextEdit)
     this.$bus.$off('createAssociativeLine', this.handleCreateLineFromActiveNode)
@@ -260,6 +283,8 @@ export default {
     this.$bus.$off('localStorageExceeded', this.onLocalStorageExceeded)
     window.removeEventListener('resize', this.handleResize)
     this.$bus.$off('showDownloadTip', this.showDownloadTip)
+    if (this.unsubNimiLibraryCache) this.unsubNimiLibraryCache()
+    if (this.unsubNimiCleared) this.unsubNimiCleared()
     this.mindMap.destroy()
   },
   methods: {
@@ -315,9 +340,16 @@ export default {
     // 存储数据当数据有变时
     bindSaveEvent() {
       this.$bus.$on('data_change', data => {
+        if (this.suppressNextSaveCount > 0) {
+          this.suppressNextSaveCount -= 1
+          return
+        }
         storeData({ root: data })
       })
       this.$bus.$on('view_data_change', data => {
+        if (this.suppressNextSaveCount > 0) {
+          return
+        }
         clearTimeout(this.storeConfigTimer)
         this.storeConfigTimer = setTimeout(() => {
           storeData({
@@ -377,7 +409,7 @@ export default {
         useLeftKeySelectionRightKeyDrag: this.useLeftKeySelectionRightKeyDrag,
         customInnerElsAppendTo: null,
         customHandleClipboardText: handleClipboardText,
-        defaultNodeImage: require('../../../assets/img/图片加载失败.svg'),
+        defaultNodeImage: defaultNodeImageUrl,
         initRootNodePosition: ['center', 'center'],
         handleIsSplitByWrapOnPasteCreateNewNode: () => {
           return this.$confirm(
@@ -513,6 +545,26 @@ export default {
       const fileURL = this.$route.query.fileURL
       if (!fileURL) return false
       return /\.(smm|json|xmind|md|xlsx)$/.test(fileURL)
+    },
+
+    // Load mind map data from Nimi PC Library or restore guest draft without marking dirty
+    handleLoadNimiMapData(data) {
+      if (!data || !this.mindMap) return
+      this.viewingNimiLibraryMap = getActiveLibraryMapId() !== null
+      this.suppressNextSaveCount = 1
+      this.handleShowLoading()
+      let rootNodeData = null
+      if (data.root) {
+        this.mindMap.setFullData(data)
+        rootNodeData = data.root
+      } else {
+        this.mindMap.setData(data)
+        rootNodeData = data
+      }
+      this.mindMap.view.reset()
+      if (rootNodeData?.data?.richText && !this.openNodeRichText) {
+        this.$bus.$emit('toggleOpenNodeRichText', true)
+      }
     },
 
     // 动态设置思维导图数据

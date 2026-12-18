@@ -9,6 +9,12 @@
 
 [English](./README_EN.md) | 中文
 
+> **Nimi App Adaptation (`nimi` branch)**
+> - Upstream repository: https://github.com/wanglin2/mind-map (MIT License)
+> - Upstream baseline commit: `5ee941de4aa135057383af47f08b4e1b7e172c26`
+> - Nimi identity: `io.github.nimiplatform.simple-mind-map` (`public_slug: simple-mind-map`, carriers: `managed-web`, `web`, `access_mode: guest-preview`)
+> - Adapted with Vite + `@vitejs/plugin-vue2` + `nimiAppVitePlugin()`, single `<nimi-shell>` mount, Nimi Runtime AI (`main` `text.generate` for full map generation, branch expansion, summarization/reorganization, and AI dialogue; optional `illustration` `image.generate` for node cover artwork — replacing upstream's raw API-key & local proxy setup), and Nimi PC Mind Map Library (`scope.client.storage` with >200 KiB `.smm` spill to `storage.assets` + SHA-256 verification and strict guest-draft isolation).
+
 > 一个强大的 Web 思维导图库和思维导图软件。
 
 本项目包含两部分：开源的JavaScript库和闭源的客户端软件。

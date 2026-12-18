@@ -1,55 +1,31 @@
 <template>
   <el-dialog
     class="aiConfigDialog"
-    :title="$t('ai.AIConfiguration')"
+    :class="{ isDark: isDark }"
+    :title="$t('nimi.aiConfigTitle')"
     :visible.sync="aiConfigDialogVisible"
-    width="550px"
+    width="520px"
     append-to-body
   >
     <div class="aiConfigBox">
-      <el-form
-        :model="ruleForm"
-        :rules="rules"
-        ref="ruleFormRef"
-        label-width="100px"
-      >
-        <p class="title">{{ $t('ai.VolcanoArkLargeModelConfiguration') }}</p>
-        <p class="desc">
-          {{ $t('ai.configTip') }}<a href="https://mp.weixin.qq.com/s/JNb7PH4sCjWzIZ9G8wStGQ" target="_blank">{{ $t('ai.course') }}</a
-          >。
-        </p>
-        <el-form-item label="API Key" prop="key">
-          <el-input v-model="ruleForm.key"></el-input>
-        </el-form-item>
-        <el-form-item :label="$t('ai.inferenceAccessPoint')" prop="model">
-          <el-input v-model="ruleForm.model"></el-input>
-        </el-form-item>
-        <!-- <el-form-item label="接口" prop="api">
-          <el-input v-model="ruleForm.api"></el-input>
-        </el-form-item>
-        <el-form-item label="请求方式" prop="method">
-          <el-select v-model="ruleForm.method" placeholder="请选择">
-            <el-option key="POST" label="POST" value="POST"></el-option>
-            <el-option key="GET" label="GET" value="GET"></el-option>
-          </el-select>
-        </el-form-item> -->
-        <!-- <p class="title">{{ $t('ai.mindMappingClientConfiguration') }}</p>
-        <el-form-item :label="$t('ai.port')" prop="port">
-          <el-input v-model="ruleForm.port"></el-input>
-        </el-form-item> -->
-      </el-form>
+      <p class="desc">{{ $t('nimi.aiConfigManagedTip') }}</p>
+      <div class="slotRow">
+        <span class="slotLabel">{{ $t('nimi.tabCreate') }} (<code>main</code>)</span>
+        <nimi-model-pill slot-id="main"></nimi-model-pill>
+      </div>
+      <div class="slotRow">
+        <span class="slotLabel">{{ $t('nimi.tabArtwork') }} (<code>illustration</code>)</span>
+        <nimi-model-pill slot-id="illustration"></nimi-model-pill>
+      </div>
     </div>
     <div slot="footer" class="dialog-footer">
-      <el-button @click="cancel">{{ $t('ai.cancel') }}</el-button>
-      <el-button type="primary" @click="confirm">{{
-        $t('ai.confirm')
-      }}</el-button>
+      <el-button type="primary" @click="close">{{ $t('ai.close') }}</el-button>
     </div>
   </el-dialog>
 </template>
 
 <script>
-import { mapState, mapMutations } from 'vuex'
+import { mapState } from 'vuex'
 
 export default {
   model: {
@@ -64,55 +40,13 @@ export default {
   },
   data() {
     return {
-      aiConfigDialogVisible: false,
-      ruleForm: {
-        api: '',
-        key: '',
-        model: '',
-        port: '',
-        method: ''
-      },
-      rules: {
-        api: [
-          {
-            required: true,
-            message: this.$t('ai.apiValidateTip'),
-            trigger: 'blur'
-          }
-        ],
-        key: [
-          {
-            required: true,
-            message: this.$t('ai.keyValidateTip'),
-            trigger: 'blur'
-          }
-        ],
-        model: [
-          {
-            required: true,
-            message: this.$t('ai.modelValidateTip'),
-            trigger: 'blur'
-          }
-        ],
-        port: [
-          {
-            required: true,
-            message: this.$t('ai.portValidateTip'),
-            trigger: 'blur'
-          }
-        ],
-        method: [
-          {
-            required: true,
-            message: this.$t('ai.methodValidateTip'),
-            trigger: 'blur'
-          }
-        ]
-      }
+      aiConfigDialogVisible: false
     }
   },
   computed: {
-    ...mapState(['aiConfig'])
+    ...mapState({
+      isDark: state => state.localConfig.isDark
+    })
   },
   watch: {
     visible(val) {
@@ -124,37 +58,9 @@ export default {
       }
     }
   },
-  created() {
-    this.initFormData()
-  },
   methods: {
-    ...mapMutations(['setLocalConfig']),
-
     close() {
       this.$emit('change', false)
-    },
-
-    initFormData() {
-      Object.keys(this.aiConfig).forEach(key => {
-        this.ruleForm[key] = this.aiConfig[key]
-      })
-    },
-
-    cancel() {
-      this.close()
-      this.initFormData()
-    },
-
-    confirm() {
-      this.$refs.ruleFormRef.validate(valid => {
-        if (valid) {
-          this.close()
-          this.setLocalConfig({
-            ...this.ruleForm
-          })
-          this.$message.success(this.$t('ai.configSaveSuccessTip'))
-        }
-      })
     }
   }
 }
@@ -163,23 +69,31 @@ export default {
 <style lang="less" scoped>
 .aiConfigDialog {
   /deep/ .el-dialog__body {
-    padding: 12px 20px;
+    padding: 16px 20px;
   }
 
   .aiConfigBox {
-    a {
-      color: #409eff;
-    }
-
-    .title {
-      margin-bottom: 12px;
-      font-weight: bold;
-    }
-
     .desc {
-      margin-bottom: 12px;
+      margin-bottom: 16px;
       padding-left: 12px;
-      border-left: 5px solid #ccc;
+      border-left: 4px solid #409eff;
+      line-height: 1.5;
+    }
+
+    .slotRow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(128, 128, 128, 0.2);
+      margin-bottom: 10px;
+      gap: 12px;
+
+      .slotLabel {
+        font-size: 13px;
+        font-weight: 500;
+      }
     }
   }
 }

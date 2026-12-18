@@ -1,6 +1,15 @@
 node_modules
 .DS_Store
+.vite
+.nimi/local
+dist/renderer
+dist/nimi-app
+dist-web
 dist_electron
+*.nimiapp
 simple-mind-map/dist
 simple-mind-map/types
 utools/dist
+
+**/.vite/
+
