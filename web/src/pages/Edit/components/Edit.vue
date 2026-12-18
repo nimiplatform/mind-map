@@ -102,9 +102,7 @@ import ShortcutKey from './ShortcutKey.vue'
 import Contextmenu from './Contextmenu.vue'
 import RichTextToolbar from './RichTextToolbar.vue'
 import NodeNoteContentShow from './NodeNoteContentShow.vue'
-import { getData, getGuestData, getConfig, storeData } from '@/api'
-import { onNimiSessionCleared } from '@/nimi/runtime'
-import { getActiveLibraryMapId, subscribeMapLibraryCache } from '@/nimi/map-storage'
+import { getData, getConfig, storeData } from '@/api'
 import Navigator from './Navigator.vue'
 import NodeImgPreview from './NodeImgPreview.vue'
 import SidebarTrigger from './SidebarTrigger.vue'
@@ -202,10 +200,7 @@ export default {
       prevImg: '',
       storeConfigTimer: null,
       showDragMask: false,
-      viewingNimiLibraryMap: false,
-      suppressNextSaveCount: 0,
-      unsubNimiCleared: null,
-      unsubNimiLibraryCache: null
+      suppressNextSaveCount: 0
     }
   },
   computed: {
@@ -255,18 +250,6 @@ export default {
     this.$bus.$on('localStorageExceeded', this.onLocalStorageExceeded)
     window.addEventListener('resize', this.handleResize)
     this.$bus.$on('showDownloadTip', this.showDownloadTip)
-    this.unsubNimiLibraryCache = subscribeMapLibraryCache(() => {
-      if (getActiveLibraryMapId() !== null) {
-        this.viewingNimiLibraryMap = true
-      }
-    })
-    this.unsubNimiCleared = onNimiSessionCleared(() => {
-      if (this.viewingNimiLibraryMap) {
-        this.viewingNimiLibraryMap = false
-        this.handleLoadNimiMapData(getGuestData())
-        this.$message.info(this.$t('nimi.restoredGuestTip'))
-      }
-    })
   },
   beforeDestroy() {
     this.$bus.$off('execCommand', this.execCommand)
@@ -283,8 +266,6 @@ export default {
     this.$bus.$off('localStorageExceeded', this.onLocalStorageExceeded)
     window.removeEventListener('resize', this.handleResize)
     this.$bus.$off('showDownloadTip', this.showDownloadTip)
-    if (this.unsubNimiLibraryCache) this.unsubNimiLibraryCache()
-    if (this.unsubNimiCleared) this.unsubNimiCleared()
     this.mindMap.destroy()
   },
   methods: {
@@ -547,10 +528,9 @@ export default {
       return /\.(smm|json|xmind|md|xlsx)$/.test(fileURL)
     },
 
-    // Load mind map data from Nimi PC Library or restore guest draft without marking dirty
+    // Load mind map data from Nimi PC Library without triggering an immediate redundant save
     handleLoadNimiMapData(data) {
       if (!data || !this.mindMap) return
-      this.viewingNimiLibraryMap = getActiveLibraryMapId() !== null
       this.suppressNextSaveCount = 1
       this.handleShowLoading()
       let rootNodeData = null

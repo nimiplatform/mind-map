@@ -25,8 +25,8 @@ All AI model routing and credentials are managed in Nimi Center on your Nimi PC.
 
 - **Guest Preview (before connecting Nimi):** Your active working mind map, canvas view, language, and UI preferences are saved locally in browser `localStorage` on your device. Nothing is sent to your Nimi PC until you connect and explicitly save.
 - **Nimi PC Mind Map Library (when connected):** Saving a map writes to Nimi Runtime managed storage (`scope.client.storage`) under your connected Nimi account. Compact maps up to 200 KiB are stored in JSON storage (`simple-mind-map/v1/maps/<id>.json`), while larger `.smm` maps (such as maps containing embedded node images or generated artwork over 200 KiB) automatically spill to Runtime `storage.assets` with SHA-256 verification and an index at `simple-mind-map/v1/maps-index.json`.
-- **Strict guest-draft isolation:** Local guest maps are never silently merged into a connected Nimi PC account. When you connect with a non-empty local guest map, the Nimi Library dialog offers an explicit one-time choice to import that guest draft into your Nimi PC Library or keep it local.
-- **Disconnect, revocation, or sign-out:** In-flight AI text streams and node artwork jobs are cancelled immediately, authenticated Nimi PC Library listings and active remote map state are cleared, and the canvas restores your local guest draft so private Nimi PC data does not remain in memory.
+- **Explicit Library saves & isolation:** Local browser drafts are never silently merged into a connected Nimi PC account. Use the **Library** dialog whenever you explicitly want to save the active map to Nimi PC or load a saved map.
+- **Disconnect, revocation, or sign-out:** Transient disconnects only cancel in-flight AI text streams and node artwork jobs while preserving your active mind-map canvas and local state. Explicit sign-out or revocation clears cached private Nimi PC Library listings without wiping your active canvas.
 
 ## Known limitations
 

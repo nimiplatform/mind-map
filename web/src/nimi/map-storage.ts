@@ -1,4 +1,5 @@
 import type { NimiAppScope, NimiRequireRuntimeReason } from '@nimiplatform/app-shell';
+import { isNimiStorageNotFoundError } from '@nimiplatform/sdk/app';
 import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
 import {
   getPassiveNimiScope,
@@ -7,6 +8,8 @@ import {
   onNimiSessionCleared,
 } from './runtime';
 import { stripHtmlToPlainText, type MindMapTreeNode } from './ai-client';
+
+export { isNimiStorageNotFoundError };
 
 export const MAPS_INDEX_PATH = 'simple-mind-map/v1/maps-index.json';
 export const MAPS_JSON_PREFIX = 'simple-mind-map/v1/maps/';
@@ -110,7 +113,6 @@ let activeLibraryMapId: string | null = null;
 let activeLibraryMapName: string | null = null;
 let activeLibraryMapDirty = false;
 let activeLibraryMapData: SimpleMindMapSnapshot | null = null;
-const dismissedGuestPromptViewKeys = new Set<string>();
 const cacheListeners = new Set<() => void>();
 
 function notifyCacheListeners(): void {
@@ -129,7 +131,6 @@ onNimiSessionCleared(() => {
   activeLibraryMapName = null;
   activeLibraryMapDirty = false;
   activeLibraryMapData = null;
-  dismissedGuestPromptViewKeys.clear();
   notifyCacheListeners();
 });
 
@@ -146,7 +147,6 @@ export function clearMapLibraryCache(): void {
   activeLibraryMapName = null;
   activeLibraryMapDirty = false;
   activeLibraryMapData = null;
-  dismissedGuestPromptViewKeys.clear();
   notifyCacheListeners();
 }
 
@@ -194,17 +194,6 @@ export function setActiveLibraryMap(
   notifyCacheListeners();
 }
 
-export function isGuestMapPromptDismissed(viewKey: string | null): boolean {
-  return Boolean(viewKey && dismissedGuestPromptViewKeys.has(viewKey));
-}
-
-export function dismissGuestMapPrompt(viewKey: string | null): void {
-  if (viewKey) {
-    dismissedGuestPromptViewKeys.add(viewKey);
-    notifyCacheListeners();
-  }
-}
-
 export function countMindMapNodes(root: MindMapTreeNode | null | undefined): number {
   if (!root || typeof root !== 'object') {
     return 0;
@@ -236,24 +225,6 @@ export function isValidMindMapSnapshot(value: unknown): value is SimpleMindMapSn
   );
 }
 
-/**
- * Checks whether a local guest draft contains user content beyond a blank root node.
- */
-export function hasNonEmptyGuestDraft(rawStoredJson: string | null): boolean {
-  if (!rawStoredJson || !rawStoredJson.trim()) {
-    return false;
-  }
-  try {
-    const parsed = JSON.parse(rawStoredJson) as unknown;
-    if (!isValidMindMapSnapshot(parsed)) {
-      return false;
-    }
-    return countMindMapNodes(parsed.root) >= 1 && Boolean(stripHtmlToPlainText(parsed.root.data.text));
-  } catch {
-    return false;
-  }
-}
-
 export async function computePrefixedSha256(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -275,32 +246,6 @@ function asChunkedStream(bytes: Uint8Array): AsyncIterable<Uint8Array> {
       }
     },
   };
-}
-
-/**
- * Recognizes Nimi Runtime `BridgeError` (`code: 'not-found'`, `message: 'not-found'`, no `.status`)
- * as well as standard 404 / ENOENT / NOT_FOUND shapes.
- */
-export function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const record = error as {
-    code?: unknown;
-    reasonCode?: unknown;
-    status?: unknown;
-    message?: unknown;
-  };
-  const combined =
-    `${String(record.code ?? '')} ${String(record.reasonCode ?? '')} ${String(record.message ?? '')}`.toLowerCase();
-  return (
-    record.status === 404 ||
-    combined.includes('not-found') ||
-    combined.includes('not_found') ||
-    combined.includes('not found') ||
-    combined.includes('enoent') ||
-    combined.includes('missing')
-  );
 }
 
 async function readAssetBytes(
@@ -372,7 +317,7 @@ async function readIndex(
     const doc = await storage.readJson(MAPS_INDEX_PATH);
     return parseMapsIndex(doc.value);
   } catch (error) {
-    if (isNotFoundError(error)) {
+    if (isNimiStorageNotFoundError(error)) {
       return null;
     }
     throw error;
@@ -405,7 +350,6 @@ export async function listSavedMapsPassive(): Promise<{
 }> {
   const scope = getPassiveNimiScope();
   if (!scope) {
-    cachedState = null;
     return { connected: false, viewKey: null, entries: [] };
   }
   const index = await readIndex(scope.client.storage);
@@ -596,7 +540,6 @@ export async function saveMapToNimiPc(input: {
   activeLibraryMapName = nextEntry.name;
   activeLibraryMapData = cleanSnapshot;
   activeLibraryMapDirty = false;
-  dismissedGuestPromptViewKeys.add(scope.viewKey);
   notifyCacheListeners();
 
   return {
@@ -629,7 +572,15 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
     return { status: 'not-found' };
   }
 
-  const snapshot = await readMapPayload(storage, entry);
+  let snapshot: SimpleMindMapSnapshot;
+  try {
+    snapshot = await readMapPayload(storage, entry);
+  } catch (error) {
+    if (isNimiStorageNotFoundError(error)) {
+      return { status: 'not-found' };
+    }
+    throw error;
+  }
   activeLibraryMapId = entry.id;
   activeLibraryMapName = entry.name;
   activeLibraryMapData = snapshot;

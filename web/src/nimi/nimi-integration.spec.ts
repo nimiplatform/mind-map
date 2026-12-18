@@ -2,19 +2,27 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   type NimiAppScope,
   type NimiShellElement,
+  type NimiShellSlotState,
 } from '@nimiplatform/app-shell';
-import type { NimiLocalAppScenarioJobEvent, NimiLocalAppTextTurnEvent } from '@nimiplatform/sdk/app';
+import {
+  isNimiStorageNotFoundError,
+  type NimiLocalAppScenarioJobEvent,
+  type NimiLocalAppTextTurnEvent,
+} from '@nimiplatform/sdk/app';
 import {
   attachNimiShell,
   getActiveNimiOperationCount,
   getNimiSessionState,
   initNimiLifecycle,
+  isNimiSlotConfigured,
   registerActiveNimiOperation,
   resetNimiLifecycleForTests,
   setRequireRuntimeOverride,
+  shouldClearPrivateCachesOnScopeLoss,
 } from './runtime';
 import {
   extractMarkdownOutline,
@@ -33,15 +41,11 @@ import {
   connectAndListSavedMaps,
   countMindMapNodes,
   deleteMapFromNimiPc,
-  dismissGuestMapPrompt,
   getActiveLibraryMapData,
   getActiveLibraryMapId,
   getCachedSavedMaps,
-  hasNonEmptyGuestDraft,
   INLINE_JSON_LIMIT_BYTES,
   isActiveLibraryMapDirty,
-  isGuestMapPromptDismissed,
-  isNotFoundError,
   listSavedMapsPassive,
   loadMapFromNimiPc,
   saveMapToNimiPc,
@@ -172,7 +176,10 @@ function createMockStorage() {
   return { storage, jsonStore, assetStore };
 }
 
-function createFakeShell(initialScope: NimiAppScope | null = null) {
+function createFakeShell(
+  initialScope: NimiAppScope | null = null,
+  slotStates: Partial<Record<string, NimiShellSlotState>> = {}
+) {
   const listeners = new Map<string, Set<(event: CustomEvent) => void>>();
   return {
     scope: initialScope,
@@ -185,7 +192,7 @@ function createFakeShell(initialScope: NimiAppScope | null = null) {
           pendingRevocation: false,
         }
       : { identity: { status: 'signed-out' }, pendingRevocation: false },
-    getSlotState: vi.fn(() => null),
+    getSlotState: vi.fn((slotId: string) => slotStates[slotId] ?? null),
     addEventListener: vi.fn((type: string, cb: (event: CustomEvent) => void) => {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(cb);
@@ -224,13 +231,15 @@ describe('Simple Mind Map Nimi integration', () => {
     localStorage.clear();
   });
 
-  it('mounts <nimi-shell> once in guest-preview mode with no analytics trackers, raw API key forms, or proxy server calls', () => {
+  it('mounts <nimi-shell> once as an empty sibling with no trackers, intrusive Guest Preview badges, forced guest-import banners, openCenter bypasses, or service workers', () => {
     const htmlPath = path.resolve(__dirname, '../../index.html');
     const html = readFileSync(htmlPath, 'utf8');
     expect(html.match(/<nimi-shell\b/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/<nimi-shell[\s\S]*?><\/nimi-shell>/);
     expect(html).toContain('app-id="io.github.nimiplatform.simple-mind-map"');
     expect(html).toContain('access-mode="guest-preview"');
     expect(html).not.toContain('sdk.51.la');
+    expect(html).not.toContain('serviceWorker');
 
     const aiCreateSrc = readFileSync(
       path.resolve(__dirname, '../pages/Edit/components/AiCreate.vue'),
@@ -244,15 +253,44 @@ describe('Simple Mind Map Nimi integration', () => {
       path.resolve(__dirname, '../pages/Edit/components/AiConfigDialog.vue'),
       'utf8'
     );
+    const libraryDialogSrc = readFileSync(
+      path.resolve(__dirname, '../pages/Edit/components/NimiLibraryDialog.vue'),
+      'utf8'
+    );
+    const editSrc = readFileSync(
+      path.resolve(__dirname, '../pages/Edit/components/Edit.vue'),
+      'utf8'
+    );
+    const toolbarSrc = readFileSync(
+      path.resolve(__dirname, '../pages/Edit/components/Toolbar.vue'),
+      'utf8'
+    );
+    const enLangSrc = readFileSync(path.resolve(__dirname, '../lang/en_us.js'), 'utf8');
+    const zhLangSrc = readFileSync(path.resolve(__dirname, '../lang/zh_cn.js'), 'utf8');
     const storeSrc = readFileSync(path.resolve(__dirname, '../store.js'), 'utf8');
 
     expect(aiCreateSrc).toContain('<nimi-model-pill');
     expect(aiCreateSrc).toContain('slot-id="main"');
     expect(aiCreateSrc).toContain('slot-id="illustration"');
     expect(aiChatSrc).toContain('slot-id="main"');
+    expect(toolbarSrc).not.toContain('<nimi-model-pill');
     expect(aiCreateSrc).not.toContain('http://localhost:');
     expect(aiConfigSrc).not.toContain('API Key');
     expect(storeSrc).not.toContain('ark.cn-beijing.volces.com');
+
+    // No intrusive Nimi status bars, Guest Preview badges, or forced guest-draft import banners
+    expect(libraryDialogSrc).not.toContain('guestImportBanner');
+    expect(libraryDialogSrc).not.toContain('disconnectedCard');
+    expect(libraryDialogSrc).not.toContain('nimi-library-source-badge');
+    expect(libraryDialogSrc).not.toContain('openCenter(');
+    expect(enLangSrc).not.toContain('Guest Preview mode');
+    expect(enLangSrc).not.toContain('Local Guest Draft');
+    expect(zhLangSrc).not.toContain('访客预览模式');
+    expect(zhLangSrc).not.toContain('本地访客草稿');
+
+    // Edit.vue must never wipe active mind-map canvas on Nimi session clear/disconnect
+    expect(editSrc).not.toContain('onNimiSessionCleared');
+    expect(editSrc).not.toContain('restoredGuestTip');
   });
 
   it('keeps passive startup and passive library listing silent without calling requireNimiRuntime', async () => {
@@ -272,7 +310,7 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(getNimiSessionState().connected).toBe(false);
   });
 
-  it('guards AI Mind Map generation with requireNimiRuntime and cancels calmly when disconnected', async () => {
+  it('guards AI and Nimi PC Library actions with requireNimiRuntime and returns connection-required quietly when disconnected', async () => {
     const requireSpy = vi.fn(async () => ({
       ok: false as const,
       reason: 'disconnected' as const,
@@ -281,22 +319,76 @@ describe('Simple Mind Map Nimi integration', () => {
     }));
     setRequireRuntimeOverride(requireSpy);
 
-    const result = await streamMindMapText({
+    const textRes = await streamMindMapText({
       mode: 'create',
       prompt: 'Q4 engineering plan',
       language: 'en',
     });
+    const chatRes = await streamMindMapChat({
+      history: [{ role: 'user', text: 'Summarize branches' }],
+    });
+    const artRes = await generateNodeIllustration({ prompt: 'Minimal vector cover' });
+    const listRes = await connectAndListSavedMaps();
+    const saveRes = await saveMapToNimiPc({ name: 'Draft', snapshot: sampleMindMap('Draft') });
+    const loadRes = await loadMapFromNimiPc('missing-id');
+    const delRes = await deleteMapFromNimiPc('missing-id');
 
     expect(requireSpy).toHaveBeenCalledWith({
       feature: 'AI Mind Map Generator',
       action: 'ai',
       slotId: 'main',
     });
-    expect(result).toEqual({
-      status: 'connection-required',
-      reason: 'disconnected',
-      prompted: true,
+    expect(requireSpy).toHaveBeenCalledWith({
+      feature: 'Nimi PC Mind Map Library',
+      action: 'storage',
     });
+    for (const res of [textRes, chatRes, artRes, listRes, saveRes, loadRes, delRes]) {
+      expect(res).toEqual({
+        status: 'connection-required',
+        reason: 'disconnected',
+        prompted: true,
+      });
+    }
+  });
+
+  it('uses official isNimiSlotReady from @nimiplatform/app-shell for slot readiness projection', () => {
+    const readySlot: NimiShellSlotState = {
+      slotId: 'main',
+      capabilityContract: 'text.generate',
+      label: 'AI Mind Map Architect',
+      modelName: 'gpt-4o-mini',
+      source: 'cloud',
+      posture: 'cloud-configured',
+      ready: true,
+    };
+    const unsetSlot: NimiShellSlotState = {
+      slotId: 'illustration',
+      capabilityContract: 'image.generate',
+      label: 'AI Node Cover & Visual Illustrator',
+      modelName: '',
+      source: 'unset',
+      posture: 'unset',
+      ready: false,
+    };
+    expect(isNimiSlotReady(readySlot)).toBe(true);
+    expect(isNimiSlotReady(unsetSlot)).toBe(false);
+    expect(isNimiSlotReady(null)).toBe(false);
+
+    const shell = createFakeShell(null, { main: readySlot, illustration: unsetSlot });
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    expect(getNimiSessionState().slotModels.main).toEqual({
+      modelName: 'gpt-4o-mini',
+      source: 'cloud',
+      ready: true,
+    });
+    expect(getNimiSessionState().slotModels.illustration).toEqual({
+      modelName: '',
+      source: 'unset',
+      ready: false,
+    });
+    expect(isNimiSlotConfigured('main')).toBe(true);
+    expect(isNimiSlotConfigured('illustration')).toBe(false);
   });
 
   it('streams full mind maps via slot "main", strips reasoning/fences, and parses branch expansion across LLM formats', async () => {
@@ -559,10 +651,13 @@ describe('Simple Mind Map Nimi integration', () => {
     }
   });
 
-  it('handles hyphenated BridgeError not-found cleanly, stores small maps in JSON, spills >200 KiB maps to assets with SHA-256 verification, and deletes cleanly', async () => {
-    // Explicit verification of live Nimi Runtime BridgeError shape ({ name: 'BridgeError', code: 'not-found', message: 'not-found' }, no status)
+  it('handles storage not-found via official isNimiStorageNotFoundError, stores small maps in JSON, spills >200 KiB maps to assets with SHA-256 verification, and deletes cleanly', async () => {
+    // Official SDK helper recognizes Electron BridgeError, APP_STORAGE_ENTRY_NOT_FOUND, and gRPC NOT_FOUND (5)
     const liveBridgeErr = createBridgeNotFoundError();
-    expect(isNotFoundError(liveBridgeErr)).toBe(true);
+    expect(isNimiStorageNotFoundError(liveBridgeErr)).toBe(true);
+    expect(isNimiStorageNotFoundError({ reasonCode: 'APP_STORAGE_ENTRY_NOT_FOUND' })).toBe(true);
+    expect(isNimiStorageNotFoundError({ grpcCode: 5 })).toBe(true);
+    expect(isNimiStorageNotFoundError(new Error('network timeout'))).toBe(false);
 
     const { storage, jsonStore, assetStore } = createMockStorage();
     setRequireRuntimeOverride(async () => ({
@@ -593,6 +688,11 @@ describe('Simple Mind Map Nimi integration', () => {
       if (loaded.status === 'loaded') {
         expect(loaded.snapshot.root.data.text).toBe('Q3 Strategy');
       }
+
+      // Missing underlying payload returns { status: 'not-found' } via isNimiStorageNotFoundError
+      jsonStore.delete(smallSave.entry.path);
+      const missingPayload = await loadMapFromNimiPc(smallSave.entry.id);
+      expect(missingPayload).toEqual({ status: 'not-found' });
     }
 
     // 3. Large .smm map (> 200 KiB with embedded node artwork) -> spills to storage.assets with SHA-256 verification
@@ -631,7 +731,24 @@ describe('Simple Mind Map Nimi integration', () => {
     }
   });
 
-  it('enforces strict guest-draft isolation and clears authenticated caches & active operations on nimi:revoked and nimi:scope-change', async () => {
+  it('preserves active mind map state on transient nimi:scope-change disconnect and clears private Nimi PC cache only on explicit sign-out or revocation', async () => {
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: true, reason: 'transient-disconnect' })
+    ).toBe(false);
+    expect(shouldClearPrivateCachesOnScopeLoss({})).toBe(false);
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: true, reason: 'manual-disconnect' })
+    ).toBe(false);
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: false, reason: 'manual-disconnect' })
+    ).toBe(true);
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: false, reason: 'signed-out' })
+    ).toBe(true);
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: false, reason: 'revoked' })
+    ).toBe(true);
+
     const { storage } = createMockStorage();
     const scopeA = {
       viewKey: 'vk-user-a',
@@ -640,10 +757,9 @@ describe('Simple Mind Map Nimi integration', () => {
     } as unknown as NimiAppScope;
     const shell = createFakeShell(scopeA);
 
-    // Seed an existing local guest draft
-    const guestJson = JSON.stringify(sampleMindMap('My Local Guest Draft'));
-    localStorage.setItem('SIMPLE_MIND_MAP_DATA', guestJson);
-    expect(hasNonEmptyGuestDraft(localStorage.getItem('SIMPLE_MIND_MAP_DATA'))).toBe(true);
+    // Seed an existing local browser draft
+    const localDraftJson = JSON.stringify(sampleMindMap('My Local Draft'));
+    localStorage.setItem('SIMPLE_MIND_MAP_DATA', localDraftJson);
 
     attachNimiShell(shell as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
@@ -657,39 +773,83 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(getActiveLibraryMapId()).not.toBeNull();
     expect(isActiveLibraryMapDirty()).toBe(false);
 
-    // In-memory edits to an active Nimi PC map mark dirty without touching guest localStorage
+    // In-memory edits to an active Nimi PC map mark dirty without touching localStorage
     updateActiveLibraryMapInMemory({
-      root: { data: { text: 'Edited Private Map' }, children: [] },
+      root: { data: { text: 'Edited Active Map' }, children: [] },
     });
     expect(isActiveLibraryMapDirty()).toBe(true);
-    expect(getActiveLibraryMapData()?.root.data.text).toBe('Edited Private Map');
-    expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(guestJson);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Edited Active Map');
+    expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(localDraftJson);
 
-    dismissGuestMapPrompt('vk-user-a');
-    expect(isGuestMapPromptDismissed('vk-user-a')).toBe(true);
+    // 1. Transient disconnect: ONLY aborts in-flight AI operations; preserves active map, cache & localStorage!
+    const transientAbortSpy = vi.fn();
+    registerActiveNimiOperation(transientAbortSpy);
+    shell.dispatch('nimi:scope-change', {
+      scope: null,
+      viewKey: 'vk-user-a',
+      retained: true,
+      reason: 'transient-disconnect',
+    });
+    expect(transientAbortSpy).toHaveBeenCalledWith('Nimi session transiently disconnected');
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe('vk-user-a');
+    expect(getCachedSavedMaps()).toHaveLength(1);
+    expect(getActiveLibraryMapId()).not.toBeNull();
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Edited Active Map');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+    expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(localDraftJson);
 
-    const abortSpy = vi.fn();
-    registerActiveNimiOperation(abortSpy);
+    // 2. Partial scope: null without retained=false or explicit sign-out/revoked also preserves state
+    const partialAbortSpy = vi.fn();
+    registerActiveNimiOperation(partialAbortSpy);
+    shell.dispatch('nimi:scope-change', { scope: null });
+    expect(partialAbortSpy).toHaveBeenCalledWith('Nimi session transiently disconnected');
+    expect(getCachedSavedMaps()).toHaveLength(1);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Edited Active Map');
 
-    // Revocation must abort in-flight ops and clear ALL authenticated state
-    shell.dispatch('nimi:revoked', {});
-    expect(abortSpy).toHaveBeenCalledWith('Nimi session revoked');
+    // 3. Explicit sign-out via nimi:scope-change clears private Nimi PC cache while preserving localStorage
+    const signOutAbortSpy = vi.fn();
+    shell.dispatch('nimi:scope-change', {
+      scope: scopeA,
+      viewKey: 'vk-user-a',
+      retained: true,
+      reason: 'connected',
+    });
+    expect(getNimiSessionState().connected).toBe(true);
+    registerActiveNimiOperation(signOutAbortSpy);
+    shell.dispatch('nimi:scope-change', {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: 'signed-out',
+    });
+    expect(signOutAbortSpy).toHaveBeenCalledWith('Nimi session signed out');
     expect(getCachedSavedMaps()).toHaveLength(0);
     expect(getActiveLibraryMapId()).toBeNull();
     expect(getActiveLibraryMapData()).toBeNull();
     expect(isActiveLibraryMapDirty()).toBe(false);
-    expect(isGuestMapPromptDismissed('vk-user-a')).toBe(false);
     expect(getNimiSessionState().connected).toBe(false);
-    // Guest draft remained completely intact and unpolluted
-    expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(guestJson);
+    expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(localDraftJson);
 
-    // Scope change to null must also abort & clear
-    const abortSpy2 = vi.fn();
-    shell.dispatch('nimi:scope-change', { scope: scopeA });
-    expect(getNimiSessionState().connected).toBe(true);
-    registerActiveNimiOperation(abortSpy2);
-    shell.dispatch('nimi:scope-change', { scope: null });
-    expect(abortSpy2).toHaveBeenCalledWith('Nimi session disconnected');
+    // 4. Explicit revocation via nimi:revoked also aborts in-flight ops & clears private Nimi PC cache
+    shell.dispatch('nimi:scope-change', {
+      scope: scopeA,
+      viewKey: 'vk-user-a',
+      retained: false,
+      reason: 'connected',
+    });
+    await saveMapToNimiPc({
+      name: 'Account A Map 2',
+      snapshot: sampleMindMap('Account A Map 2'),
+    });
+    expect(getCachedSavedMaps()).toHaveLength(2);
+    const revokeAbortSpy = vi.fn();
+    registerActiveNimiOperation(revokeAbortSpy);
+    shell.dispatch('nimi:revoked', {});
+    expect(revokeAbortSpy).toHaveBeenCalledWith('Nimi session revoked');
+    expect(getCachedSavedMaps()).toHaveLength(0);
+    expect(getActiveLibraryMapId()).toBeNull();
     expect(getNimiSessionState().connected).toBe(false);
+    expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(localDraftJson);
   });
 });

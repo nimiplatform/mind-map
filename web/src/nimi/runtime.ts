@@ -1,6 +1,7 @@
 import {
   getNimiShell,
   isNimiConnectionRequiredResult,
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   requireNimiRuntime,
   waitForNimiShell,
@@ -10,10 +11,11 @@ import {
   type NimiRequireRuntimeOptions,
   type NimiRequireRuntimeReason,
   type NimiRequireRuntimeResult,
+  type NimiScopeChangeReason,
   type NimiShellElement,
 } from '@nimiplatform/app-shell';
 
-export { isNimiConnectionRequiredResult, NIMI_CONNECTION_REQUIRED_REASON_CODE };
+export { isNimiConnectionRequiredResult, isNimiSlotReady, NIMI_CONNECTION_REQUIRED_REASON_CODE };
 
 export const MAIN_SLOT_ID = 'main';
 export const ILLUSTRATION_SLOT_ID = 'illustration';
@@ -25,7 +27,7 @@ export type RequireRuntimeFn = (
 export interface NimiSlotModelSummary {
   readonly modelName: string;
   readonly source: string;
-  readonly posture: string;
+  readonly ready: boolean;
 }
 
 export interface NimiSessionState {
@@ -233,11 +235,48 @@ function readSlotModels(
       result[slotId] = {
         modelName: state.modelName,
         source: state.source,
-        posture: state.posture,
+        ready: isNimiSlotReady(state),
       };
     }
   }
   return result;
+}
+
+/**
+ * Checks declared AI slot readiness through the official v2 App Shell helper
+ * (`isNimiSlotReady`) without hand-rolled posture string checks.
+ */
+export function isNimiSlotConfigured(slotId: string): boolean {
+  const shell = attachedShell ?? (typeof document !== 'undefined' ? getNimiShell() : null);
+  if (!shell || typeof shell.getSlotState !== 'function') {
+    return false;
+  }
+  return isNimiSlotReady(shell.getSlotState(slotId));
+}
+
+/**
+ * Distinguishes explicit sign-out/revocation/non-retained disconnect from transient
+ * disconnects on `nimi:scope-change` (`scope: null`). Transient disconnects must ONLY
+ * abort in-flight operations and NEVER wipe active workspace state or local drafts.
+ */
+export function shouldClearPrivateCachesOnScopeLoss(
+  detail:
+    | {
+        readonly retained?: boolean;
+        readonly reason?: NimiScopeChangeReason | string;
+      }
+    | null
+    | undefined
+): boolean {
+  const retained = detail?.retained;
+  const reason = detail?.reason;
+  if (reason === 'signed-out' || reason === 'revoked') {
+    return true;
+  }
+  if (retained === true || reason === 'transient-disconnect') {
+    return false;
+  }
+  return retained === false || reason === 'manual-disconnect';
 }
 
 function resolveAccountLabel(snapshot: NimiAppSessionSnapshot | undefined): string | null {
@@ -282,17 +321,30 @@ export function attachNimiShell(shell: NimiShellElement): void {
   });
 
   shell.addEventListener('nimi:scope-change', (event) => {
-    const nextScope = event.detail.scope;
+    const detail = event.detail ?? ({} as Partial<typeof event.detail>);
+    const nextScope = detail.scope ?? null;
     const prevViewKey = activeViewKey;
     if (!nextScope || nextScope.signal.aborted) {
       activeScope = null;
-      activeViewKey = null;
-      notifyCleared('Nimi session disconnected');
+      if (shouldClearPrivateCachesOnScopeLoss(detail)) {
+        activeViewKey = null;
+        const clearReason =
+          detail.reason === 'revoked'
+            ? 'Nimi session revoked'
+            : detail.reason === 'signed-out'
+              ? 'Nimi session signed out'
+              : 'Nimi session disconnected';
+        notifyCleared(clearReason);
+      } else {
+        // Transient disconnect: ONLY abort in-flight AI operations; preserve active canvas & state.
+        activeViewKey = detail.viewKey ?? prevViewKey;
+        abortAllActiveNimiOperations('Nimi session transiently disconnected');
+      }
       emitState({
         nimiMode: isNimiRuntimeBuild(),
         connected: false,
-        viewKey: null,
-        accountLabel: null,
+        viewKey: activeViewKey,
+        accountLabel: activeViewKey ? sessionState.accountLabel : null,
         slotModels: readSlotModels(shell),
       });
       return;
@@ -345,7 +397,7 @@ export function attachNimiShell(shell: NimiShellElement): void {
 
   shell.addEventListener('nimi:disconnected', (event) => {
     activeScope = null;
-    if (event.detail.manual && !event.detail.retained) {
+    if (event.detail?.manual && event.detail?.retained === false) {
       activeViewKey = null;
       notifyCleared('Nimi PC disconnected');
     } else {
@@ -355,7 +407,7 @@ export function attachNimiShell(shell: NimiShellElement): void {
       nimiMode: isNimiRuntimeBuild(),
       connected: false,
       viewKey: activeViewKey,
-      accountLabel: null,
+      accountLabel: activeViewKey ? sessionState.accountLabel : null,
       slotModels: readSlotModels(shell),
     });
   });
