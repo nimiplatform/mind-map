@@ -642,6 +642,16 @@ describe('Simple Mind Map Nimi integration', () => {
     });
 
     expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(submitSpy.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        type: 'image-generate',
+        size: '',
+        aspectRatio: '',
+        quality: '',
+        style: '',
+        outputFormat: 'png',
+      })
+    );
     expect(submitSpy.mock.calls[0]?.[1]?.selection).toEqual({ slotId: 'illustration' });
     expect(result.status).toBe('completed');
     if (result.status === 'completed') {
@@ -649,6 +659,273 @@ describe('Simple Mind Map Nimi integration', () => {
       expect(result.displayWidth).toBe(220);
       expect(result.displayHeight).toBe(124);
     }
+  });
+
+  it('negotiates image.generate geometry for local Stable Diffusion and cloud capability profiles and folds style into prompt', async () => {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const submitSpy = vi.fn(async (_spec: unknown, _options: { selection?: { slotId?: string } }) => ({
+      job: {
+        jobId: 'job-node-art-caps',
+        scenarioType: 'image-generate',
+        status: 'completed',
+        progressPercent: 100,
+        progressCurrentStep: 1,
+        progressTotalSteps: 1,
+        reasonCode: '',
+        reasonDetail: '',
+        artifacts: [
+          {
+            artifactRole: 'primary',
+            artifactId: 'art-node-caps',
+            mimeType: 'image/png',
+            bytes: pngBytes,
+            sizeBytes: pngBytes.byteLength,
+            sha256: 'sha256:caps',
+            durationMs: 0,
+            width: 1344,
+            height: 768,
+            sampleRateHz: 0,
+            channels: 0,
+          },
+        ],
+        traceId: 'tr-caps',
+        createdAt: null,
+        updatedAt: null,
+      },
+    }));
+
+    const aiConfigGet = vi
+      .fn()
+      // 1. Local SD with empty supportedAspectRatios & empty supportedSizes
+      .mockResolvedValueOnce({
+        config: null,
+        revision: 'rev-sd',
+        effectiveSelections: [
+          {
+            capabilityContract: 'image.generate',
+            state: 'ready',
+            reasons: [],
+            resource: {
+              oneofKind: 'local',
+              local: {
+                loadoutRef: 'sd-local',
+                label: 'Local SD',
+                capabilityContract: 'image.generate',
+                implementation: {
+                  implementationId: 'sdcpp',
+                  driverId: 'stablediffusion',
+                  driverDialect: 'sdcpp',
+                },
+                implementationSupportedFeatures: [],
+                configuredFeatures: [],
+                state: 'ready',
+                reasons: [],
+                capabilityProfile: {
+                  wireDialect: 'sdcpp',
+                  inputRoles: [],
+                  silentIgnoreFields: [],
+                  detail: {
+                    oneofKind: 'image',
+                    image: {
+                      supportedBackgrounds: [],
+                      supportedControlTypes: [],
+                      supportedOutputFormats: ['png'],
+                      supportedSizes: [],
+                      supportedAspectRatios: [],
+                      supportsNegativePrompt: true,
+                      supportsSeed: true,
+                      supportsStrength: false,
+                      supportedScales: [],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      })
+      // 2. Local SD 4:3 with explicit pixel supportedSizes
+      .mockResolvedValueOnce({
+        config: null,
+        revision: 'rev-sd-sizes',
+        effectiveSelections: [
+          {
+            capabilityContract: 'image.generate',
+            state: 'ready',
+            reasons: [],
+            resource: {
+              oneofKind: 'local',
+              local: {
+                loadoutRef: 'sd-local-sized',
+                label: 'Local SD Sized',
+                capabilityContract: 'image.generate',
+                implementation: {
+                  implementationId: 'sdcpp',
+                  driverId: 'stablediffusion',
+                  driverDialect: 'sdcpp',
+                },
+                implementationSupportedFeatures: [],
+                configuredFeatures: [],
+                state: 'ready',
+                reasons: [],
+                capabilityProfile: {
+                  wireDialect: 'sdcpp',
+                  inputRoles: [],
+                  silentIgnoreFields: [],
+                  detail: {
+                    oneofKind: 'image',
+                    image: {
+                      supportedBackgrounds: [],
+                      supportedControlTypes: [],
+                      supportedOutputFormats: ['png'],
+                      supportedSizes: ['1024x1024', '1152x896', '1344x768'],
+                      supportedAspectRatios: [],
+                      supportsNegativePrompt: false,
+                      supportsSeed: true,
+                      supportsStrength: false,
+                      supportedScales: [],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      })
+      // 3. Cloud model with supportedAspectRatios & scale-tier supportedSizes
+      .mockResolvedValueOnce({
+        config: null,
+        revision: 'rev-cloud',
+        effectiveSelections: [
+          {
+            capabilityContract: 'image.generate',
+            state: 'ready',
+            reasons: [],
+            resource: {
+              oneofKind: 'cloud',
+              cloud: {
+                connector: {
+                  connectorRef: 'c-1',
+                  label: 'Cloud',
+                  provider: 'google',
+                  state: 'ready',
+                  reasons: [],
+                },
+                target: {
+                  connectorRef: 'c-1',
+                  label: 'Cloud Image',
+                  capabilityContract: 'image.generate',
+                  target: {
+                    provider: 'google',
+                    modelId: 'cloud-image',
+                    wireDialect: 'gemini',
+                    targetSource: 'catalog',
+                  },
+                  supportedFeatures: [],
+                  state: 'ready',
+                  reasons: [],
+                  capabilityProfile: {
+                    wireDialect: 'gemini',
+                    inputRoles: [],
+                    silentIgnoreFields: [],
+                    detail: {
+                      oneofKind: 'image',
+                      image: {
+                        supportedBackgrounds: [],
+                        supportedControlTypes: [],
+                        supportedOutputFormats: ['png', 'jpeg'],
+                        supportedSizes: ['1K', '2K', '4K'],
+                        supportedAspectRatios: ['1:1', '16:9', '4:3', '3:4'],
+                        supportsNegativePrompt: false,
+                        supportsSeed: false,
+                        supportsStrength: false,
+                        supportedScales: [],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+
+    setRequireRuntimeOverride(async () => ({
+      ok: true as const,
+      scope: {
+        viewKey: 'vk-art-caps',
+        signal: new AbortController().signal,
+        client: {
+          aiConfig: { get: aiConfigGet },
+          ai: {
+            scenarioJobs: {
+              submit: submitSpy,
+              subscribe: vi.fn(),
+              get: vi.fn(),
+              cancel: vi.fn(async () => undefined),
+            },
+            artifacts: { read: vi.fn() },
+          },
+        },
+      } as unknown as NimiAppScope,
+    }));
+
+    const localWide = await generateNodeIllustration({
+      prompt: 'Clean isometric mind map node cover',
+      aspectRatio: '16:9',
+      style: 'minimal flat vector',
+      negativePrompt: 'blurry text',
+    });
+    expect(localWide.status).toBe('completed');
+    expect(aiConfigGet).toHaveBeenCalledWith({ slotId: 'illustration' });
+    expect(submitSpy.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        prompt: 'Clean isometric mind map node cover\nStyle: minimal flat vector',
+        negativePrompt: 'blurry text',
+        size: '1344x768',
+        aspectRatio: '',
+        quality: '',
+        style: '',
+        outputFormat: 'png',
+      })
+    );
+
+    const localFourThree = await generateNodeIllustration({
+      prompt: 'Systems diagram cover',
+      aspectRatio: '4:3',
+      negativePrompt: 'disallowed when unsupported',
+    });
+    expect(localFourThree.status).toBe('completed');
+    expect(submitSpy.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        prompt: 'Systems diagram cover',
+        negativePrompt: '',
+        size: '1152x896',
+        aspectRatio: '',
+        quality: '',
+        style: '',
+        outputFormat: 'png',
+      })
+    );
+
+    const cloudResult = await generateNodeIllustration({
+      prompt: 'Clean isometric mind map node cover',
+      aspectRatio: '16:9',
+      style: 'editorial ink',
+      negativePrompt: 'watermark',
+    });
+    expect(cloudResult.status).toBe('completed');
+    expect(submitSpy.mock.calls[2]?.[0]).toEqual(
+      expect.objectContaining({
+        prompt: 'Clean isometric mind map node cover\nStyle: editorial ink',
+        negativePrompt: '',
+        size: '',
+        aspectRatio: '16:9',
+        quality: '',
+        style: '',
+        outputFormat: 'png',
+      })
+    );
   });
 
   it('handles storage not-found via official isNimiStorageNotFoundError, stores small maps in JSON, spills >200 KiB maps to assets with SHA-256 verification, and deletes cleanly', async () => {
