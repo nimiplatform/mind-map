@@ -14,13 +14,14 @@
     "build:web:release": "vite build --mode web-release",
     "test": "vitest run",
     "test:app": "vitest run",
+    "typecheck": "tsc --noEmit",
     "sync": "nimi-app sync",
     "check": "nimi-app check",
     "pack": "nimi-app pack"
   },
   "dependencies": {
-    "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0",
+    "@nimiplatform/app-shell": "^0.27.0",
+    "@nimiplatform/sdk": "^0.27.0",
     "@toast-ui/editor": "^3.1.5",
     "codemirror": "^5.65.16",
     "element-ui": "^2.15.1",
@@ -39,7 +40,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1",
     "@types/node": "^24.19.5",
     "@vitejs/plugin-vue2": "^2.3.4",

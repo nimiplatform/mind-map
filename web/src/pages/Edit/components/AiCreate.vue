@@ -6,7 +6,7 @@
       :class="{ isDark: isDark }"
       :title="$t('nimi.aiStudioTitle')"
       :visible.sync="studioDialogVisible"
-      width="640px"
+      width="680px"
       append-to-body
       @close="handleDialogClose"
     >
@@ -27,12 +27,12 @@
         </div>
 
         <el-tabs v-model="activeTab" class="studioTabs">
-          <!-- Tab 1: Generate Full Mind Map -->
+          <!-- Tab 1: Generate Full Mind Map (non-destructive proposal review) -->
           <el-tab-pane :label="$t('nimi.tabCreate')" name="create">
             <div class="tabPanel">
               <el-input
                 type="textarea"
-                :rows="5"
+                :rows="4"
                 :placeholder="$t('nimi.createPlaceholder')"
                 v-model="createInput"
                 data-testid="nimi-ai-create-input"
@@ -50,11 +50,107 @@
                   {{ example }}
                 </el-tag>
               </div>
-              <div class="tip warning">{{ $t('nimi.createReplaceTip') }}</div>
+              <div class="subtleHint">{{ $t('nimi.createReplaceTip') }}</div>
+
+              <div
+                v-if="createStreaming || createFlatProposals.length > 0 || createPreview"
+                class="proposalBox"
+                data-testid="nimi-ai-create-proposals"
+              >
+                <div class="proposalHeader">
+                  <span>{{
+                    createStreaming ? $t('nimi.streamingProposals') : $t('nimi.proposalsTitle')
+                  }}</span>
+                  <div class="proposalHeaderActions">
+                    <el-button
+                      v-if="createStreaming"
+                      size="mini"
+                      type="warning"
+                      data-testid="nimi-ai-create-stop"
+                      @click="stopActiveJob(false)"
+                    >
+                      {{ $t('ai.stopGenerating') }}
+                    </el-button>
+                    <template v-else-if="createFlatProposals.length > 0">
+                      <el-button
+                        size="mini"
+                        type="text"
+                        @click="setTabProposalsSelected('create', true)"
+                      >
+                        {{ $t('nimi.selectAllBtn') }}
+                      </el-button>
+                      <el-button
+                        size="mini"
+                        type="text"
+                        @click="setTabProposalsSelected('create', false)"
+                      >
+                        {{ $t('nimi.clearSelectionBtn') }}
+                      </el-button>
+                    </template>
+                  </div>
+                </div>
+
+                <div
+                  v-if="createFlatProposals.length > 0"
+                  class="proposalList customScrollbar"
+                >
+                  <div
+                    v-for="item in createFlatProposals"
+                    :key="item.id"
+                    class="proposalRow"
+                    :class="[item.status]"
+                    :style="{ paddingLeft: `${10 + Math.min(item.depth, 5) * 18}px` }"
+                    :data-testid="`nimi-create-proposal-${item.id}`"
+                  >
+                    <el-checkbox
+                      :value="item.selected"
+                      :disabled="createStreaming || item.status !== 'pending'"
+                      @change="val => onToggleProposal(item, val)"
+                    ></el-checkbox>
+                    <span class="proposalText">{{ item.text }}</span>
+                    <div class="proposalRowActions">
+                      <el-tag
+                        v-if="item.status === 'accepted'"
+                        size="mini"
+                        type="success"
+                      >
+                        {{ $t('nimi.acceptedTag') }}
+                      </el-tag>
+                      <el-tag
+                        v-else-if="item.status === 'rejected'"
+                        size="mini"
+                        type="info"
+                      >
+                        {{ $t('nimi.dismissedTag') }}
+                      </el-tag>
+                      <template v-else-if="!createStreaming">
+                        <el-button
+                          size="mini"
+                          type="primary"
+                          plain
+                          :data-testid="`nimi-proposal-accept-${item.id}`"
+                          @click="acceptSingleProposal(item, 'create')"
+                        >
+                          {{ $t('nimi.acceptNodeBtn') }}
+                        </el-button>
+                        <el-button
+                          size="mini"
+                          type="text"
+                          :data-testid="`nimi-proposal-dismiss-${item.id}`"
+                          @click="dismissSingleProposal(item)"
+                        >
+                          {{ $t('nimi.dismissNodeBtn') }}
+                        </el-button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <pre v-else class="previewCode customScrollbar">{{ createPreview }}</pre>
+              </div>
             </div>
           </el-tab-pane>
 
-          <!-- Tab 2: Expand Selected Branch -->
+          <!-- Tab 2: Expand Selected Branch (per-node proposal review & live attachment) -->
           <el-tab-pane :label="$t('nimi.tabExpand')" name="expand">
             <div class="tabPanel">
               <div class="targetBox">
@@ -68,12 +164,108 @@
               </p>
               <el-input
                 type="textarea"
-                :rows="4"
+                :rows="3"
                 :placeholder="$t('nimi.expandPlaceholder')"
                 v-model="expandInput"
                 data-testid="nimi-ai-expand-input"
                 @keydown.native.stop
               ></el-input>
+
+              <div
+                v-if="expandStreaming || expandFlatProposals.length > 0 || expandPreview"
+                class="proposalBox"
+                data-testid="nimi-ai-expand-proposals"
+              >
+                <div class="proposalHeader">
+                  <span>{{
+                    expandStreaming ? $t('nimi.streamingProposals') : $t('nimi.proposalsTitle')
+                  }}</span>
+                  <div class="proposalHeaderActions">
+                    <el-button
+                      v-if="expandStreaming"
+                      size="mini"
+                      type="warning"
+                      data-testid="nimi-ai-expand-stop"
+                      @click="stopActiveJob(false)"
+                    >
+                      {{ $t('ai.stopGenerating') }}
+                    </el-button>
+                    <template v-else-if="expandFlatProposals.length > 0">
+                      <el-button
+                        size="mini"
+                        type="text"
+                        @click="setTabProposalsSelected('expand', true)"
+                      >
+                        {{ $t('nimi.selectAllBtn') }}
+                      </el-button>
+                      <el-button
+                        size="mini"
+                        type="text"
+                        @click="setTabProposalsSelected('expand', false)"
+                      >
+                        {{ $t('nimi.clearSelectionBtn') }}
+                      </el-button>
+                    </template>
+                  </div>
+                </div>
+
+                <div
+                  v-if="expandFlatProposals.length > 0"
+                  class="proposalList customScrollbar"
+                >
+                  <div
+                    v-for="item in expandFlatProposals"
+                    :key="item.id"
+                    class="proposalRow"
+                    :class="[item.status]"
+                    :style="{ paddingLeft: `${10 + Math.min(item.depth, 5) * 18}px` }"
+                    :data-testid="`nimi-expand-proposal-${item.id}`"
+                  >
+                    <el-checkbox
+                      :value="item.selected"
+                      :disabled="expandStreaming || item.status !== 'pending'"
+                      @change="val => onToggleProposal(item, val)"
+                    ></el-checkbox>
+                    <span class="proposalText">{{ item.text }}</span>
+                    <div class="proposalRowActions">
+                      <el-tag
+                        v-if="item.status === 'accepted'"
+                        size="mini"
+                        type="success"
+                      >
+                        {{ $t('nimi.acceptedTag') }}
+                      </el-tag>
+                      <el-tag
+                        v-else-if="item.status === 'rejected'"
+                        size="mini"
+                        type="info"
+                      >
+                        {{ $t('nimi.dismissedTag') }}
+                      </el-tag>
+                      <template v-else-if="!expandStreaming">
+                        <el-button
+                          size="mini"
+                          type="primary"
+                          plain
+                          :data-testid="`nimi-proposal-accept-${item.id}`"
+                          @click="acceptSingleProposal(item, 'expand')"
+                        >
+                          {{ $t('nimi.acceptNodeBtn') }}
+                        </el-button>
+                        <el-button
+                          size="mini"
+                          type="text"
+                          :data-testid="`nimi-proposal-dismiss-${item.id}`"
+                          @click="dismissSingleProposal(item)"
+                        >
+                          {{ $t('nimi.dismissNodeBtn') }}
+                        </el-button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <pre v-else class="previewCode customScrollbar">{{ expandPreview }}</pre>
+              </div>
             </div>
           </el-tab-pane>
 
@@ -114,22 +306,95 @@
               ></el-input>
 
               <div
-                v-if="summarizeStreaming || summarizePreview"
-                class="previewBox"
+                v-if="summarizeStreaming || summarizeFlatProposals.length > 0 || summarizePreview"
+                class="proposalBox"
                 data-testid="nimi-ai-summarize-preview"
               >
-                <div class="previewHeader">
-                  <span>{{ $t('nimi.previewLabel') }}</span>
-                  <el-button
-                    v-if="summarizeStreaming"
-                    size="mini"
-                    type="warning"
-                    @click="stopActiveJob"
-                  >
-                    {{ $t('ai.stopGenerating') }}
-                  </el-button>
+                <div class="proposalHeader">
+                  <span>{{
+                    summarizeStreaming ? $t('nimi.streamingProposals') : $t('nimi.proposalsTitle')
+                  }}</span>
+                  <div class="proposalHeaderActions">
+                    <el-button
+                      v-if="summarizeStreaming"
+                      size="mini"
+                      type="warning"
+                      @click="stopActiveJob(false)"
+                    >
+                      {{ $t('ai.stopGenerating') }}
+                    </el-button>
+                    <template v-else-if="summarizeFlatProposals.length > 0">
+                      <el-button
+                        size="mini"
+                        type="text"
+                        @click="setTabProposalsSelected('summarize', true)"
+                      >
+                        {{ $t('nimi.selectAllBtn') }}
+                      </el-button>
+                      <el-button
+                        size="mini"
+                        type="text"
+                        @click="setTabProposalsSelected('summarize', false)"
+                      >
+                        {{ $t('nimi.clearSelectionBtn') }}
+                      </el-button>
+                    </template>
+                  </div>
                 </div>
-                <pre class="previewCode customScrollbar">{{ summarizePreview }}</pre>
+
+                <div
+                  v-if="summarizeFlatProposals.length > 0"
+                  class="proposalList customScrollbar"
+                >
+                  <div
+                    v-for="item in summarizeFlatProposals"
+                    :key="item.id"
+                    class="proposalRow"
+                    :class="[item.status]"
+                    :style="{ paddingLeft: `${10 + Math.min(item.depth, 5) * 18}px` }"
+                  >
+                    <el-checkbox
+                      :value="item.selected"
+                      :disabled="summarizeStreaming || item.status !== 'pending'"
+                      @change="val => onToggleProposal(item, val)"
+                    ></el-checkbox>
+                    <span class="proposalText">{{ item.text }}</span>
+                    <div class="proposalRowActions">
+                      <el-tag
+                        v-if="item.status === 'accepted'"
+                        size="mini"
+                        type="success"
+                      >
+                        {{ $t('nimi.acceptedTag') }}
+                      </el-tag>
+                      <el-tag
+                        v-else-if="item.status === 'rejected'"
+                        size="mini"
+                        type="info"
+                      >
+                        {{ $t('nimi.dismissedTag') }}
+                      </el-tag>
+                      <template v-else-if="!summarizeStreaming">
+                        <el-button
+                          size="mini"
+                          type="primary"
+                          plain
+                          @click="acceptSingleProposal(item, 'summarize')"
+                        >
+                          {{ $t('nimi.acceptNodeBtn') }}
+                        </el-button>
+                        <el-button
+                          size="mini"
+                          type="text"
+                          @click="dismissSingleProposal(item)"
+                        >
+                          {{ $t('nimi.dismissNodeBtn') }}
+                        </el-button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+                <pre v-else class="previewCode customScrollbar">{{ summarizePreview }}</pre>
               </div>
             </div>
           </el-tab-pane>
@@ -179,7 +444,7 @@
                 ></el-progress>
                 <div class="progressMeta">
                   <span>{{ $t('nimi.artworkGenerating') }}</span>
-                  <el-button size="mini" type="warning" @click="stopActiveJob">
+                  <el-button size="mini" type="warning" @click="stopActiveJob(false)">
                     {{ $t('ai.stopGenerating') }}
                   </el-button>
                 </div>
@@ -213,23 +478,52 @@
       <div slot="footer" class="dialog-footer">
         <el-button @click="closeStudioDialog">{{ $t('ai.cancel') }}</el-button>
 
-        <el-button
-          v-if="activeTab === 'create'"
-          type="primary"
-          data-testid="nimi-ai-create-submit"
-          @click="doAiCreate"
-        >
-          {{ $t('nimi.generateBtn') }}
-        </el-button>
+        <template v-if="activeTab === 'create'">
+          <el-button
+            type="primary"
+            :loading="createStreaming"
+            data-testid="nimi-ai-create-submit"
+            @click="doAiCreate"
+          >
+            {{ $t('nimi.generateBtn') }}
+          </el-button>
+          <el-button
+            v-if="!createStreaming && createPendingSelectedCount > 0"
+            type="primary"
+            plain
+            data-testid="nimi-ai-create-insert-selected"
+            @click="acceptSelectedCreateBranches"
+          >
+            {{ $t('nimi.insertSelectedBranchesBtn') }}
+          </el-button>
+          <el-button
+            v-if="!createStreaming && createRootProposal"
+            type="success"
+            data-testid="nimi-ai-create-apply-map"
+            @click="applyCreateAsNewMap"
+          >
+            {{ $t('nimi.applyNewMapBtn') }}
+          </el-button>
+        </template>
 
-        <el-button
-          v-else-if="activeTab === 'expand'"
-          type="primary"
-          data-testid="nimi-ai-expand-submit"
-          @click="doAiExpand"
-        >
-          {{ $t('nimi.expandBtn') }}
-        </el-button>
+        <template v-else-if="activeTab === 'expand'">
+          <el-button
+            type="primary"
+            :loading="expandStreaming"
+            data-testid="nimi-ai-expand-submit"
+            @click="doAiExpand"
+          >
+            {{ $t('nimi.expandBtn') }}
+          </el-button>
+          <el-button
+            v-if="!expandStreaming && expandPendingSelectedCount > 0"
+            type="success"
+            data-testid="nimi-ai-expand-apply-selected"
+            @click="acceptSelectedExpandProposals"
+          >
+            {{ $t('nimi.acceptSelectedBtn', { count: expandPendingSelectedCount }) }}
+          </el-button>
+        </template>
 
         <template v-else-if="activeTab === 'summarize'">
           <el-button
@@ -241,7 +535,7 @@
             {{ $t('nimi.summarizeBtn') }}
           </el-button>
           <el-button
-            v-if="summarizePreview && !summarizeStreaming"
+            v-if="!summarizeStreaming && (summarizeRootProposal || summarizePreview)"
             type="success"
             data-testid="nimi-ai-summarize-apply"
             @click="applySummarizedMap"
@@ -262,37 +556,12 @@
       </div>
     </el-dialog>
 
-    <!-- Non-blocking floating stop bar during live canvas streaming -->
-    <div
-      class="aiCreatingMask"
-      ref="aiCreatingMaskRef"
-      v-show="aiCreatingMaskVisible"
-      data-testid="nimi-ai-streaming-mask"
-    >
-      <div class="streamingBanner">
-        <i class="el-icon-loading"></i>
-        <span>{{ $t('nimi.streamingStatus') }}</span>
-        <el-button
-          type="warning"
-          size="mini"
-          data-testid="nimi-ai-stop-btn"
-          @click="stopActiveJob"
-        >
-          {{ $t('ai.stopGenerating') }}
-        </el-button>
-      </div>
-    </div>
-
     <AiConfigDialog v-model="aiConfigDialogVisible"></AiConfigDialog>
   </div>
 </template>
 
 <script>
-import {
-  createUid,
-  isUndef,
-  checkNodeOuter
-} from 'simple-mind-map/src/utils'
+import { createUid, isUndef } from 'simple-mind-map/src/utils'
 import { mapState } from 'vuex'
 import AiConfigDialog from './AiConfigDialog.vue'
 import { onNimiSessionCleared } from '@/nimi/runtime'
@@ -304,6 +573,19 @@ import {
   streamMindMapText,
   stripHtmlToPlainText
 } from '@/nimi/ai-client'
+import {
+  acceptProposalNodeOntoTarget,
+  acceptSelectedProposalsOntoTarget,
+  buildFullMapProposal,
+  buildProposalNodes,
+  collectSelectedFullMapTree,
+  countPendingSelectedProposals,
+  flattenProposalNodes,
+  rejectProposalNode,
+  resolveLiveTargetNode,
+  setAllProposalsSelected,
+  setProposalSelectionRecursive
+} from '@/nimi/proposals'
 
 export default {
   components: {
@@ -319,16 +601,26 @@ export default {
       studioDialogVisible: false,
       activeTab: 'create',
       aiConfigDialogVisible: false,
-      aiCreatingMaskVisible: false,
 
       activeNodes: [],
       explicitTargetNode: null,
+      expandTargetUid: null,
+      artworkTargetUid: null,
 
       createInput: '',
+      createPreview: '',
+      createStreaming: false,
+      createRootProposal: null,
+
       expandInput: '',
+      expandPreview: '',
+      expandStreaming: false,
+      expandProposals: [],
+
       summarizeInput: '',
       summarizePreview: '',
       summarizeStreaming: false,
+      summarizeRootProposal: null,
 
       artworkPrompt: '',
       artworkAspectRatio: '16:9',
@@ -338,10 +630,6 @@ export default {
       artworkResult: null,
 
       activeAbortController: null,
-      uidMap: {},
-      latestUid: '',
-      renderTimer: null,
-      lastRenderedSignature: '',
       unsubCleared: null
     }
   },
@@ -376,6 +664,25 @@ export default {
         return this.$t('edit.root')
       }
       return stripHtmlToPlainText(node.getData('text')) || this.$t('edit.root')
+    },
+    createFlatProposals() {
+      return this.createRootProposal ? flattenProposalNodes([this.createRootProposal]) : []
+    },
+    createPendingSelectedCount() {
+      return this.createRootProposal
+        ? countPendingSelectedProposals(this.createRootProposal.children)
+        : 0
+    },
+    expandFlatProposals() {
+      return flattenProposalNodes(this.expandProposals)
+    },
+    expandPendingSelectedCount() {
+      return countPendingSelectedProposals(this.expandProposals)
+    },
+    summarizeFlatProposals() {
+      return this.summarizeRootProposal
+        ? flattenProposalNodes([this.summarizeRootProposal])
+        : []
     }
   },
   created() {
@@ -389,11 +696,6 @@ export default {
       this.stopActiveJob(true)
     })
   },
-  mounted() {
-    if (this.$refs.aiCreatingMaskRef) {
-      document.body.appendChild(this.$refs.aiCreatingMaskRef)
-    }
-  },
   beforeDestroy() {
     this.stopActiveJob(true)
     this.$bus.$off('node_active', this.onNodeActive)
@@ -403,9 +705,6 @@ export default {
     this.$bus.$off('ai_node_artwork', this.openArtworkTab)
     this.$bus.$off('showAiConfigDialog', this.showAiConfigDialog)
     if (this.unsubCleared) this.unsubCleared()
-    if (this.$refs.aiCreatingMaskRef && this.$refs.aiCreatingMaskRef.parentNode) {
-      this.$refs.aiCreatingMaskRef.parentNode.removeChild(this.$refs.aiCreatingMaskRef)
-    }
   },
   methods: {
     onNodeActive(_node, activeNodeList = []) {
@@ -416,6 +715,18 @@ export default {
       this.aiConfigDialogVisible = true
     },
 
+    ensureNodeUid(node) {
+      if (!node) return null
+      let uid = typeof node.getData === 'function' ? node.getData('uid') : null
+      if (!uid) {
+        uid = node.uid || createUid()
+        if (typeof node.setData === 'function') {
+          node.setData({ uid })
+        }
+      }
+      return uid
+    },
+
     openCreateTab() {
       this.explicitTargetNode = null
       this.activeTab = 'create'
@@ -424,6 +735,7 @@ export default {
 
     openExpandTab(node) {
       this.explicitTargetNode = node || null
+      this.expandTargetUid = this.ensureNodeUid(this.resolvedTargetNode)
       this.activeTab = 'expand'
       this.studioDialogVisible = true
     },
@@ -436,6 +748,7 @@ export default {
 
     openArtworkTab(node) {
       this.explicitTargetNode = node || null
+      this.artworkTargetUid = this.ensureNodeUid(this.resolvedTargetNode)
       this.activeTab = 'illustration'
       if (!this.artworkPrompt.trim()) {
         const label = this.resolvedTargetLabel
@@ -447,30 +760,26 @@ export default {
     },
 
     closeStudioDialog() {
-      if (this.summarizeStreaming || this.artworkGenerating) {
-        this.stopActiveJob(true)
-      }
+      this.stopActiveJob(true)
       this.studioDialogVisible = false
     },
 
     handleDialogClose() {
-      if (this.summarizeStreaming || this.artworkGenerating) {
-        this.stopActiveJob(true)
-      }
+      this.stopActiveJob(true)
     },
 
     stopActiveJob(silent = false) {
-      if (this.renderTimer) {
-        clearTimeout(this.renderTimer)
-        this.renderTimer = null
-      }
       if (this.activeAbortController) {
         this.activeAbortController.abort()
         this.activeAbortController = null
       }
       const wasActive =
-        this.aiCreatingMaskVisible || this.summarizeStreaming || this.artworkGenerating
-      this.aiCreatingMaskVisible = false
+        this.createStreaming ||
+        this.expandStreaming ||
+        this.summarizeStreaming ||
+        this.artworkGenerating
+      this.createStreaming = false
+      this.expandStreaming = false
       this.summarizeStreaming = false
       this.artworkGenerating = false
       if (wasActive && !silent) {
@@ -496,47 +805,59 @@ export default {
       return parts.join(' > ')
     },
 
-    assignStableUids(data) {
-      const seenUids = new Set()
-      const walk = (node, parentUid = '') => {
+    assignFreshUids(data) {
+      const walk = node => {
         if (!node || typeof node !== 'object') return
         if (!node.data) {
           node.data = {}
         }
         if (isUndef(node.data.uid)) {
-          const key = `${parentUid}::${node.data.text || ''}`
-          let uid = this.uidMap[key] || createUid()
-          if (seenUids.has(uid)) {
-            uid = createUid()
-          }
-          node.data.uid = uid
-          this.uidMap[key] = uid
-          this.latestUid = uid
+          node.data.uid = createUid()
         }
-        seenUids.add(node.data.uid)
         if (Array.isArray(node.children)) {
-          node.children.forEach(child => walk(child, node.data.uid))
+          node.children.forEach(walk)
         }
       }
       walk(data)
     },
 
-    checkNodeOuterPosition() {
-      if (!this.latestUid || !this.mindMap?.renderer) return
-      const latestNode = this.mindMap.renderer.findNodeByUid(this.latestUid)
-      if (!latestNode) return
-      const { isOuter, offsetLeft, offsetTop } = checkNodeOuter(
-        this.mindMap,
-        latestNode,
-        100,
-        100
-      )
-      if (isOuter) {
-        this.mindMap.view.translateXY(offsetLeft, offsetTop)
+    onToggleProposal(item, checked) {
+      setProposalSelectionRecursive(item, Boolean(checked))
+    },
+
+    setTabProposalsSelected(tab, selected) {
+      if (tab === 'create' && this.createRootProposal) {
+        setAllProposalsSelected([this.createRootProposal], selected)
+      } else if (tab === 'expand') {
+        setAllProposalsSelected(this.expandProposals, selected)
+      } else if (tab === 'summarize' && this.summarizeRootProposal) {
+        setAllProposalsSelected([this.summarizeRootProposal], selected)
       }
     },
 
-    // ── Mode 1: Generate Full Mind Map ──────────────────────────────────────
+    dismissSingleProposal(item) {
+      rejectProposalNode(item)
+    },
+
+    acceptSingleProposal(item, tab) {
+      const targetUid =
+        tab === 'expand'
+          ? this.expandTargetUid || this.ensureNodeUid(this.resolvedTargetNode)
+          : this.ensureNodeUid(this.resolvedTargetNode)
+      const accepted = acceptProposalNodeOntoTarget(
+        this.mindMap,
+        targetUid,
+        item,
+        this.resolvedTargetNode
+      )
+      if (!accepted) {
+        this.$message.warning(this.$t('nimi.targetNodeMissing'))
+        return
+      }
+      this.$message.success(this.$t('nimi.nodeAcceptedSuccess', { text: item.text }))
+    },
+
+    // ── Mode 1: Generate Full Mind Map (non-destructive proposal stream) ────
 
     async doAiCreate() {
       const prompt = this.createInput.trim()
@@ -548,47 +869,9 @@ export default {
       this.stopActiveJob(true)
       const controller = new AbortController()
       this.activeAbortController = controller
-      this.uidMap = {}
-      this.latestUid = ''
-      this.lastRenderedSignature = ''
-
-      let hasRenderedAny = false
-      const scheduleRender = (text, isFinal) => {
-        const doRender = () => {
-          const lines = isFinal ? text : text.split(/\r?\n/).slice(0, -1).join('\n')
-          const treeData = parseFullMindMapMarkdown(lines, prompt.slice(0, 48))
-          if (!treeData) return
-          this.assignStableUids(treeData)
-          const sig = JSON.stringify(treeData)
-          if (!isFinal && sig === this.lastRenderedSignature) return
-          this.lastRenderedSignature = sig
-          if (!hasRenderedAny) {
-            hasRenderedAny = true
-            this.studioDialogVisible = false
-            this.aiCreatingMaskVisible = true
-            this.mindMap.renderer.setRootNodeCenter()
-            this.mindMap.setData(treeData)
-          } else {
-            this.mindMap.updateData(treeData)
-          }
-          this.checkNodeOuterPosition()
-        }
-
-        if (isFinal) {
-          if (this.renderTimer) {
-            clearTimeout(this.renderTimer)
-            this.renderTimer = null
-          }
-          doRender()
-          return
-        }
-        if (!this.renderTimer) {
-          this.renderTimer = setTimeout(() => {
-            this.renderTimer = null
-            doRender()
-          }, 220)
-        }
-      }
+      this.createStreaming = true
+      this.createPreview = ''
+      this.createRootProposal = null
 
       const result = await streamMindMapText({
         mode: 'create',
@@ -596,28 +879,20 @@ export default {
         language: this.$i18n.locale,
         signal: controller.signal,
         onDelta: accumulated => {
-          if (!hasRenderedAny) {
-            this.studioDialogVisible = false
-            this.aiCreatingMaskVisible = true
-          }
-          scheduleRender(accumulated, false)
+          this.createPreview = accumulated
         }
       })
 
       if (this.activeAbortController === controller) {
         this.activeAbortController = null
       }
-      this.aiCreatingMaskVisible = false
-      if (this.renderTimer) {
-        clearTimeout(this.renderTimer)
-        this.renderTimer = null
-      }
+      this.createStreaming = false
 
       if (result.status === 'connection-required') {
-        // Nimi Shell already opened contextual Nimi Center drawer; do not show error toast.
         return
       }
       if (result.status === 'cancelled') {
+        // Canvas remains completely untouched on cancel or disconnect.
         return
       }
       if (result.status === 'error') {
@@ -625,13 +900,43 @@ export default {
         return
       }
 
-      scheduleRender(result.cleanedMarkdown, true)
-      this.createInput = ''
-      this.mindMap?.view?.fit?.()
-      this.$message.success(this.$t('ai.aiGenerationSuccess'))
+      this.createPreview = result.cleanedMarkdown
+      const parsed = parseFullMindMapMarkdown(result.cleanedMarkdown, prompt.slice(0, 48))
+      if (parsed) {
+        this.createRootProposal = buildFullMapProposal(parsed)
+      }
     },
 
-    // ── Mode 2: Expand Selected Branch ──────────────────────────────────────
+    acceptSelectedCreateBranches() {
+      if (!this.createRootProposal) return
+      const targetUid = this.ensureNodeUid(this.resolvedTargetNode)
+      const count = acceptSelectedProposalsOntoTarget(
+        this.mindMap,
+        targetUid,
+        this.createRootProposal.children,
+        this.resolvedTargetNode
+      )
+      if (count <= 0) {
+        this.$message.warning(this.$t('nimi.noProposalsSelected'))
+        return
+      }
+      this.$message.success(this.$t('nimi.nodesAcceptedSuccess', { count }))
+    },
+
+    applyCreateAsNewMap() {
+      const treeData = collectSelectedFullMapTree(this.createRootProposal)
+      if (!treeData) {
+        this.$message.warning(this.$t('nimi.noProposalsSelected'))
+        return
+      }
+      this.assignFreshUids(treeData)
+      this.mindMap.updateData(treeData)
+      this.mindMap?.view?.fit?.()
+      this.studioDialogVisible = false
+      this.$message.success(this.$t('nimi.appliedToCanvas'))
+    },
+
+    // ── Mode 2: Expand Selected Branch (per-node review, live insertion) ────
 
     async doAiExpand() {
       const targetNode = this.resolvedTargetNode
@@ -640,15 +945,10 @@ export default {
         return
       }
 
-      // Ensure the target node carries a stable uid in serialized mindMap data.
-      let targetUid = targetNode.getData('uid')
-      if (!targetUid) {
-        targetUid = targetNode.uid || createUid()
-        targetNode.setData({ uid: targetUid })
-      }
+      const targetUid = this.ensureNodeUid(targetNode)
+      this.expandTargetUid = targetUid
 
       const currentMindMapData = this.mindMap.getData()
-      const baseSnapshotJson = JSON.stringify(currentMindMapData)
       const rootTitle = stripHtmlToPlainText(currentMindMapData?.data?.text)
       const targetNodeTitle = stripHtmlToPlainText(targetNode.getData('text'))
       const branchPath = this.getNodeBreadcrumb(targetNode)
@@ -656,64 +956,9 @@ export default {
       this.stopActiveJob(true)
       const controller = new AbortController()
       this.activeAbortController = controller
-      this.uidMap = {}
-      this.latestUid = ''
-      this.lastRenderedSignature = ''
-
-      const mergeChildrenIntoTree = newChildren => {
-        const cloned = JSON.parse(baseSnapshotJson)
-        let attached = false
-        const walk = node => {
-          if (attached || !node) return
-          if (node.data && node.data.uid === targetUid) {
-            if (!Array.isArray(node.children)) {
-              node.children = []
-            }
-            node.children.push(...newChildren)
-            attached = true
-            return
-          }
-          if (Array.isArray(node.children)) {
-            node.children.forEach(walk)
-          }
-        }
-        walk(cloned)
-        if (!attached) {
-          if (!Array.isArray(cloned.children)) cloned.children = []
-          cloned.children.push(...newChildren)
-        }
-        return cloned
-      }
-
-      const scheduleBranchRender = (text, isFinal) => {
-        const doRender = () => {
-          const lines = isFinal ? text : text.split(/\r?\n/).slice(0, -1).join('\n')
-          const children = parseBranchChildrenMarkdown(lines, targetNodeTitle)
-          if (!children.length) return
-          children.forEach(child => this.assignStableUids(child))
-          const sig = JSON.stringify(children)
-          if (!isFinal && sig === this.lastRenderedSignature) return
-          this.lastRenderedSignature = sig
-          const mergedTree = mergeChildrenIntoTree(children)
-          this.mindMap.updateData(mergedTree)
-          this.checkNodeOuterPosition()
-        }
-
-        if (isFinal) {
-          if (this.renderTimer) {
-            clearTimeout(this.renderTimer)
-            this.renderTimer = null
-          }
-          doRender()
-          return
-        }
-        if (!this.renderTimer) {
-          this.renderTimer = setTimeout(() => {
-            this.renderTimer = null
-            doRender()
-          }, 220)
-        }
-      }
+      this.expandStreaming = true
+      this.expandPreview = ''
+      this.expandProposals = []
 
       const result = await streamMindMapText({
         mode: 'expand',
@@ -724,27 +969,20 @@ export default {
         language: this.$i18n.locale,
         signal: controller.signal,
         onDelta: accumulated => {
-          if (this.studioDialogVisible) {
-            this.studioDialogVisible = false
-            this.aiCreatingMaskVisible = true
-          }
-          scheduleBranchRender(accumulated, false)
+          this.expandPreview = accumulated
         }
       })
 
       if (this.activeAbortController === controller) {
         this.activeAbortController = null
       }
-      this.aiCreatingMaskVisible = false
-      if (this.renderTimer) {
-        clearTimeout(this.renderTimer)
-        this.renderTimer = null
-      }
+      this.expandStreaming = false
 
       if (result.status === 'connection-required') {
         return
       }
       if (result.status === 'cancelled') {
+        // Zero mutations on cancel or disconnect; existing node references and edits are untouched.
         return
       }
       if (result.status === 'error') {
@@ -752,10 +990,24 @@ export default {
         return
       }
 
-      scheduleBranchRender(result.cleanedMarkdown, true)
-      this.expandInput = ''
-      this.explicitTargetNode = null
-      this.$message.success(this.$t('ai.aiGenerationSuccess'))
+      this.expandPreview = result.cleanedMarkdown
+      const children = parseBranchChildrenMarkdown(result.cleanedMarkdown, targetNodeTitle)
+      this.expandProposals = buildProposalNodes(children, 'expand')
+    },
+
+    acceptSelectedExpandProposals() {
+      const targetUid = this.expandTargetUid || this.ensureNodeUid(this.resolvedTargetNode)
+      const count = acceptSelectedProposalsOntoTarget(
+        this.mindMap,
+        targetUid,
+        this.expandProposals,
+        this.resolvedTargetNode
+      )
+      if (count <= 0) {
+        this.$message.warning(this.$t('nimi.noProposalsSelected'))
+        return
+      }
+      this.$message.success(this.$t('nimi.nodesAcceptedSuccess', { count }))
     },
 
     // ── Mode 3: Summarize / Reorganize Active Map ───────────────────────────
@@ -773,6 +1025,7 @@ export default {
       this.activeAbortController = controller
       this.summarizeStreaming = true
       this.summarizePreview = ''
+      this.summarizeRootProposal = null
 
       const result = await streamMindMapText({
         mode: 'summarize',
@@ -803,16 +1056,21 @@ export default {
       }
 
       this.summarizePreview = result.cleanedMarkdown
+      const parsed = parseFullMindMapMarkdown(result.cleanedMarkdown)
+      if (parsed) {
+        this.summarizeRootProposal = buildFullMapProposal(parsed)
+      }
     },
 
     applySummarizedMap() {
-      const treeData = parseFullMindMapMarkdown(this.summarizePreview)
+      const treeData = this.summarizeRootProposal
+        ? collectSelectedFullMapTree(this.summarizeRootProposal)
+        : parseFullMindMapMarkdown(this.summarizePreview)
       if (!treeData) {
-        this.$message.warning(this.$t('ai.generationFailed'))
+        this.$message.warning(this.$t('nimi.noProposalsSelected'))
         return
       }
-      this.uidMap = {}
-      this.assignStableUids(treeData)
+      this.assignFreshUids(treeData)
       this.mindMap.updateData(treeData)
       this.mindMap?.view?.fit?.()
       this.studioDialogVisible = false
@@ -828,6 +1086,7 @@ export default {
         return
       }
 
+      this.artworkTargetUid = this.ensureNodeUid(this.resolvedTargetNode)
       this.stopActiveJob(true)
       const controller = new AbortController()
       this.activeAbortController = controller
@@ -869,8 +1128,13 @@ export default {
 
     applyArtworkToNode() {
       if (!this.artworkResult) return
-      const targetNode = this.resolvedTargetNode
+      const targetNode = resolveLiveTargetNode(
+        this.mindMap,
+        this.artworkTargetUid,
+        this.resolvedTargetNode
+      )
       if (!targetNode || typeof targetNode.setImage !== 'function') {
+        this.$message.warning(this.$t('nimi.targetNodeMissing'))
         return
       }
       targetNode.setImage({
@@ -966,30 +1230,73 @@ export default {
       line-height: 1.5;
     }
 
-    .tip {
-      margin-top: 10px;
-      font-size: 12px;
-      line-height: 1.5;
-
-      &.warning {
-        color: #e6a23c;
-      }
-    }
-
-    .previewBox {
+    .proposalBox {
       margin-top: 12px;
       border: 1px solid rgba(128, 128, 128, 0.25);
       border-radius: 6px;
       overflow: hidden;
 
-      .previewHeader {
+      .proposalHeader {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
         padding: 6px 10px;
         font-size: 12px;
         font-weight: 600;
         background: rgba(128, 128, 128, 0.08);
+
+        .proposalHeaderActions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-shrink: 0;
+        }
+      }
+
+      .proposalList {
+        max-height: 240px;
+        overflow-y: auto;
+        padding: 4px 0;
+
+        .proposalRow {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 5px 10px;
+          border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+          font-size: 13px;
+
+          &:last-of-type {
+            border-bottom: none;
+          }
+
+          &.accepted {
+            opacity: 0.75;
+          }
+
+          &.rejected {
+            opacity: 0.5;
+
+            .proposalText {
+              text-decoration: line-through;
+            }
+          }
+
+          .proposalText {
+            flex: 1;
+            min-width: 0;
+            word-break: break-word;
+            line-height: 1.4;
+          }
+
+          .proposalRowActions {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+          }
+        }
       }
 
       .previewCode {
@@ -1073,36 +1380,10 @@ export default {
       color: hsla(0, 0%, 100%, 0.72);
     }
 
-    .tabPanel .previewBox .previewCode {
+    .tabPanel .proposalBox .proposalList .proposalRow .proposalText,
+    .tabPanel .proposalBox .previewCode {
       color: hsla(0, 0%, 100%, 0.9);
     }
-  }
-}
-
-.aiCreatingMask {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 99999;
-  background-color: rgba(0, 0, 0, 0.06);
-
-  .streamingBanner {
-    position: absolute;
-    left: 50%;
-    top: 96px;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 10px 16px;
-    border-radius: 999px;
-    background: #ffffff;
-    color: #303133;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
-    font-size: 13px;
-    font-weight: 500;
   }
 }
 </style>

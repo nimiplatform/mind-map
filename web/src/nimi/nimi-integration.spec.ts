@@ -25,6 +25,22 @@ import {
   shouldClearPrivateCachesOnScopeLoss,
 } from './runtime';
 import {
+  acceptProposalNodeOntoTarget,
+  acceptSelectedProposalsOntoTarget,
+  buildFullMapProposal,
+  buildProposalNodes,
+  collectSelectedFullMapTree,
+  countPendingSelectedProposals,
+  flattenProposalNodes,
+  rejectProposalNode,
+  setProposalSelectionRecursive,
+  type MindMapInstanceLike,
+  type MindMapLiveNodeLike,
+} from './proposals';
+import { transformToMarkdown } from 'simple-mind-map/src/parse/toMarkdown';
+import { transformMarkdownTo } from 'simple-mind-map/src/parse/markdownTo';
+import xmind from 'simple-mind-map/src/parse/xmind';
+import {
   extractMarkdownOutline,
   extractMindMapOutline,
   generateNodeIllustration,
@@ -291,6 +307,12 @@ describe('Simple Mind Map Nimi integration', () => {
     // Edit.vue must never wipe active mind-map canvas on Nimi session clear/disconnect
     expect(editSrc).not.toContain('onNimiSessionCleared');
     expect(editSrc).not.toContain('restoredGuestTip');
+
+    // AiCreate.vue must stream proposals non-destructively (never calling setData during stream)
+    // and accept proposals per-node onto the live target node
+    expect(aiCreateSrc).not.toContain('this.mindMap.setData(');
+    expect(aiCreateSrc).toContain('acceptProposalNodeOntoTarget');
+    expect(aiCreateSrc).toContain('acceptSelectedProposalsOntoTarget');
   });
 
   it('keeps passive startup and passive library listing silent without calling requireNimiRuntime', async () => {
@@ -1128,5 +1150,320 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(getActiveLibraryMapId()).toBeNull();
     expect(getNimiSessionState().connected).toBe(false);
     expect(localStorage.getItem('SIMPLE_MIND_MAP_DATA')).toBe(localDraftJson);
+  });
+
+  it('handles 0.27 shell lifecycle: nimi:ready sync, explicit signed-out/session-changed clearing, and cross-account viewKey isolation', async () => {
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: false, reason: 'session-changed' })
+    ).toBe(true);
+    expect(shouldClearPrivateCachesOnScopeLoss({ reason: 'session-changed' })).toBe(true);
+    expect(
+      shouldClearPrivateCachesOnScopeLoss({ retained: true, reason: 'session-changed' })
+    ).toBe(false);
+
+    const storeA = createMockStorage();
+    const storeB = createMockStorage();
+    const scopeA = {
+      viewKey: 'vk-acct-a',
+      signal: new AbortController().signal,
+      client: { storage: storeA.storage },
+    } as unknown as NimiAppScope;
+    const scopeB = {
+      viewKey: 'vk-acct-b',
+      signal: new AbortController().signal,
+      client: { storage: storeB.storage },
+    } as unknown as NimiAppScope;
+
+    // 1. Attach before shell upgrades, then sync when nimi:ready fires
+    const shell = createFakeShell(null);
+    attachNimiShell(shell as unknown as NimiShellElement);
+    expect(getNimiSessionState().connected).toBe(false);
+
+    shell.scope = scopeA;
+    shell.snapshot = {
+      identity: { status: 'signed-in', user: { displayName: 'Alice', handle: 'alice' } },
+      pendingRevocation: false,
+    };
+    shell.dispatch('nimi:ready', { shell, snapshot: shell.snapshot });
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('vk-acct-a');
+
+    // Save a private map under Account A
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+    const savedA = await saveMapToNimiPc({
+      name: 'Alice Secret Map',
+      snapshot: sampleMindMap('Alice Secret Map'),
+    });
+    expect(savedA.status).toBe('saved');
+    const savedAId = savedA.status === 'saved' ? savedA.entry.id : '';
+    expect(getActiveLibraryMapId()).toBe(savedAId);
+
+    // 2. Direct cross-account viewKey switch at storage layer clears Account A cache & active map ID
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
+    const listedB = await connectAndListSavedMaps();
+    expect(listedB).toEqual({ status: 'connected', viewKey: 'vk-acct-b', entries: [] });
+    expect(getCachedSavedMaps()).toHaveLength(0);
+    expect(getActiveLibraryMapId()).toBeNull();
+
+    // Even if a stale caller passes Account A's map ID after switching to Account B, storage generates a fresh Account B ID
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
+    await saveMapToNimiPc({ id: savedAId, name: 'Alice Map', snapshot: sampleMindMap('Alice Map') });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
+    const savedB = await saveMapToNimiPc({
+      id: savedAId,
+      name: 'Bob Map',
+      snapshot: sampleMindMap('Bob Map'),
+    });
+    expect(savedB.status).toBe('saved');
+    if (savedB.status === 'saved') {
+      expect(savedB.entry.id).not.toBe(savedAId);
+    }
+
+    // 3. Explicit signed-out via nimi:state-change clears private caches even without pendingRevocation
+    shell.dispatch('nimi:state-change', {
+      snapshot: {
+        identity: { status: 'signed-out' },
+        runtime: { status: 'disconnected', reason: 'signed-out' },
+        busy: 'none',
+        issue: null,
+        pendingRevocation: false,
+        webView: null,
+      },
+    });
+    expect(getCachedSavedMaps()).toHaveLength(0);
+    expect(getActiveLibraryMapId()).toBeNull();
+    expect(getNimiSessionState().viewKey).toBeNull();
+
+    // 4. Non-retained nimi:disconnected clears private caches
+    shell.dispatch('nimi:scope-change', {
+      scope: scopeB,
+      viewKey: 'vk-acct-b',
+      retained: false,
+      reason: 'connected',
+    });
+    await saveMapToNimiPc({ name: 'Bob Map 2', snapshot: sampleMindMap('Bob Map 2') });
+    expect(getCachedSavedMaps().length).toBeGreaterThan(0);
+    shell.dispatch('nimi:disconnected', { manual: false, retained: false });
+    expect(getCachedSavedMaps()).toHaveLength(0);
+    expect(getActiveLibraryMapId()).toBeNull();
+  });
+
+  it('preserves 3-level guest mind map hierarchy, fold state, and round-trip .smm/Markdown/XMind import/export without flattening or login wall', async () => {
+    const requireSpy = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'signed-out' as const,
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true,
+    }));
+    setRequireRuntimeOverride(requireSpy);
+
+    const guestThreeLevel: SimpleMindMapSnapshot = {
+      root: {
+        data: { text: 'Guest Architecture', uid: 'r-root', expand: true },
+        children: [
+          {
+            data: { text: 'Frontend', uid: 'r-l1-a', expand: false, note: 'Collapsed branch note' },
+            children: [
+              {
+                data: { text: 'Editor', uid: 'r-l2-a1', expand: true },
+                children: [
+                  { data: { text: 'Keyboard Shortcuts', uid: 'r-l3-a1a' }, children: [] },
+                  { data: { text: 'Node Folding', uid: 'r-l3-a1b' }, children: [] },
+                ],
+              },
+            ],
+          },
+          {
+            data: { text: 'Export Formats', uid: 'r-l1-b', expand: true },
+            children: [
+              {
+                data: { text: 'Editable Downloads', uid: 'r-l2-b1', expand: true },
+                children: [{ data: { text: 'SMM / XMind / Markdown', uid: 'r-l3-b1a' }, children: [] }],
+              },
+            ],
+          },
+        ],
+      },
+      layout: 'logicalStructure',
+      theme: { template: 'classic', config: {} },
+    };
+
+    // 1. Guest .smm JSON round-trip preserves 3 levels + collapsed branch (`expand: false`) + notes + config
+    localStorage.setItem('SIMPLE_MIND_MAP_DATA', JSON.stringify(guestThreeLevel));
+    const smmExported = JSON.stringify(guestThreeLevel);
+    const smmImported = JSON.parse(smmExported) as SimpleMindMapSnapshot;
+    expect(countMindMapNodes(smmImported.root)).toBe(8);
+    expect(smmImported.root.children?.[0]?.data.expand).toBe(false);
+    expect(smmImported.root.children?.[0]?.data.note).toBe('Collapsed branch note');
+    expect(smmImported.root.children?.[0]?.children?.[0]?.children?.[1]?.data.text).toBe(
+      'Node Folding'
+    );
+    expect(smmImported.theme?.template).toBe('classic');
+
+    // 2. Markdown round-trip preserves 3-level hierarchy without flattening
+    const mdExported = transformToMarkdown(guestThreeLevel.root);
+    const mdImported = transformMarkdownTo(mdExported) as MindMapTreeNode;
+    expect(mdImported.data.text).toBe('Guest Architecture');
+    expect(mdImported.children).toHaveLength(2);
+    expect(mdImported.children?.[0]?.data.text).toBe('Frontend');
+    expect(mdImported.children?.[0]?.children?.[0]?.data.text).toBe('Editor');
+    expect(mdImported.children?.[0]?.children?.[0]?.children?.map((c) => c.data.text)).toEqual([
+      'Keyboard Shortcuts',
+      'Node Folding',
+    ]);
+    expect(mdImported.children?.[1]?.children?.[0]?.children?.[0]?.data.text).toBe(
+      'SMM / XMind / Markdown'
+    );
+
+    // 3. XMind round-trip preserves 3-level hierarchy & notes without flattening
+    const xmindBlob = await xmind.transformToXmind(guestThreeLevel.root, 'Guest Architecture');
+    const xmindImported = (await xmind.parseXmindFile(xmindBlob)) as MindMapTreeNode;
+    expect(xmindImported.data.text).toBe('Guest Architecture');
+    expect(xmindImported.children).toHaveLength(2);
+    expect(xmindImported.children?.[0]?.data.note).toBe('Collapsed branch note');
+    expect(xmindImported.children?.[0]?.children?.[0]?.children?.map((c) => c.data.text)).toEqual([
+      'Keyboard Shortcuts',
+      'Node Folding',
+    ]);
+
+    // Zero login wall triggered anywhere in guest creation/export/import flow
+    expect(requireSpy).not.toHaveBeenCalled();
+  });
+
+  it('supports per-node AI proposal acceptance while preserving existing live node references/edits and leaving canvas untouched on cancel/disconnect', async () => {
+    // Live canvas nodes with existing references, concurrent edits, and a folded sibling branch
+    const siblingNode: MindMapLiveNodeLike = {
+      uid: 'uid-sibling',
+      nodeData: {
+        data: { text: 'Folded Sibling', uid: 'uid-sibling', expand: false },
+        children: [{ data: { text: 'Hidden Child', uid: 'uid-hidden' }, children: [] }],
+      },
+      getData: (key?: string) => (key === 'uid' ? 'uid-sibling' : 'Folded Sibling'),
+    };
+    const liveTargetNode: MindMapLiveNodeLike = {
+      uid: 'uid-target',
+      nodeData: {
+        data: { text: 'User Edited Target Title', uid: 'uid-target', expand: true },
+        children: [{ data: { text: 'Existing Child', uid: 'uid-existing' }, children: [] }],
+      },
+      getData: (key?: string) => (key === 'uid' ? 'uid-target' : 'User Edited Target Title'),
+    };
+    const rootNode: MindMapLiveNodeLike = {
+      uid: 'uid-root',
+      nodeData: { data: { text: 'Root', uid: 'uid-root' }, children: [] },
+      getData: (key?: string) => (key === 'uid' ? 'uid-root' : 'Root'),
+    };
+
+    const execCommand = vi.fn((command: string, ...args: unknown[]) => {
+      if (command === 'INSERT_MULTI_CHILD_NODE') {
+        const appointNodes = args[0] as MindMapLiveNodeLike[];
+        const children = args[1] as MindMapTreeNode[];
+        for (const node of appointNodes) {
+          node.nodeData!.children!.push(...children);
+        }
+      }
+    });
+    const mindMap: MindMapInstanceLike = {
+      renderer: {
+        root: rootNode,
+        findNodeByUid: (uid: string) =>
+          uid === 'uid-target' ? liveTargetNode : uid === 'uid-sibling' ? siblingNode : rootNode,
+      },
+      execCommand,
+    };
+
+    // 1. Cancel / disconnect mid-stream -> ZERO canvas mutations
+    const abortController = new AbortController();
+    setRequireRuntimeOverride(async () => ({
+      ok: true as const,
+      scope: {
+        viewKey: 'vk-prop',
+        signal: new AbortController().signal,
+        client: {
+          ai: {
+            text: {
+              streamTurn: vi.fn(async () => ({
+                async *[Symbol.asyncIterator]() {
+                  yield {
+                    type: 'delta',
+                    sequence: '1',
+                    traceId: 't-p1',
+                    itemIndex: 0,
+                    text: '# Target\n- Partial Proposal\n',
+                  } as NimiLocalAppTextTurnEvent;
+                  abortController.abort();
+                },
+                cancel: vi.fn(async () => undefined),
+              })),
+            },
+          },
+        },
+      } as unknown as NimiAppScope,
+    }));
+
+    const cancelledStream = await streamMindMapText({
+      mode: 'expand',
+      prompt: 'Expand',
+      targetNodeTitle: 'User Edited Target Title',
+      signal: abortController.signal,
+    });
+    expect(cancelledStream.status).toBe('cancelled');
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(liveTargetNode.nodeData?.data?.text).toBe('User Edited Target Title');
+    expect(liveTargetNode.nodeData?.children).toHaveLength(1);
+    expect(siblingNode.nodeData?.data?.expand).toBe(false);
+
+    // 2. Build per-node proposals from parsed AI branch markdown
+    const parsedChildren = parseBranchChildrenMarkdown(
+      '# Engineering\n- Testing\n  - Unit Tests\n  - E2E Tests\n- Deployment\n  - Canary\n- Ignored Idea',
+      'Engineering'
+    );
+    const proposals = buildProposalNodes(parsedChildren, 'expand');
+    expect(proposals).toHaveLength(3);
+    expect(flattenProposalNodes(proposals)).toHaveLength(6);
+
+    // Reject one sub-node (`E2E Tests`) before accepting `Testing`
+    rejectProposalNode(proposals[0].children[1]);
+    expect(proposals[0].children[1].status).toBe('rejected');
+
+    // Accept ONLY `Testing` (per-node) onto live target node
+    const acceptedOne = acceptProposalNodeOntoTarget(mindMap, 'uid-target', proposals[0]);
+    expect(acceptedOne).toBe(true);
+    expect(execCommand).toHaveBeenCalledTimes(1);
+    expect(execCommand.mock.calls[0]?.[0]).toBe('INSERT_MULTI_CHILD_NODE');
+    expect(execCommand.mock.calls[0]?.[1]).toEqual([liveTargetNode]);
+    // Only `Testing` with `Unit Tests` (excluding rejected `E2E Tests`) was attached
+    expect(liveTargetNode.nodeData?.children).toHaveLength(2);
+    expect(liveTargetNode.nodeData?.children?.[1]?.data.text).toBe('Testing');
+    expect(liveTargetNode.nodeData?.children?.[1]?.children?.map((c) => c.data.text)).toEqual([
+      'Unit Tests',
+    ]);
+    // Existing node reference, concurrent edit, existing child, and folded sibling state are untouched
+    expect(liveTargetNode.nodeData?.data?.text).toBe('User Edited Target Title');
+    expect(liveTargetNode.nodeData?.children?.[0]?.data.text).toBe('Existing Child');
+    expect(siblingNode.nodeData?.data?.expand).toBe(false);
+
+    // Re-accepting an already-accepted node is a safe no-op
+    expect(acceptProposalNodeOntoTarget(mindMap, 'uid-target', proposals[0])).toBe(false);
+    expect(execCommand).toHaveBeenCalledTimes(1);
+
+    // Deselect `Ignored Idea` and batch-accept remaining selected proposals (`Deployment` + `Canary`)
+    setProposalSelectionRecursive(proposals[2], false);
+    expect(countPendingSelectedProposals(proposals)).toBe(2);
+    const batchCount = acceptSelectedProposalsOntoTarget(mindMap, 'uid-target', proposals);
+    expect(batchCount).toBe(1);
+    expect(liveTargetNode.nodeData?.children).toHaveLength(3);
+    expect(liveTargetNode.nodeData?.children?.[2]?.data.text).toBe('Deployment');
+    expect(liveTargetNode.nodeData?.children?.[2]?.children?.map((c) => c.data.text)).toEqual([
+      'Canary',
+    ]);
+
+    // Full-map proposal selection respects per-node deselection before replacing canvas
+    const fullRoot = parseFullMindMapMarkdown('# Plan\n- Keep Branch\n- Drop Branch')!;
+    const fullProposal = buildFullMapProposal(fullRoot);
+    setProposalSelectionRecursive(fullProposal.children[1], false);
+    const filteredMap = collectSelectedFullMapTree(fullProposal);
+    expect(filteredMap?.data.text).toBe('Plan');
+    expect(filteredMap?.children?.map((c) => c.data.text)).toEqual(['Keep Branch']);
   });
 });

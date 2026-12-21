@@ -113,6 +113,7 @@ let activeLibraryMapId: string | null = null;
 let activeLibraryMapName: string | null = null;
 let activeLibraryMapDirty = false;
 let activeLibraryMapData: SimpleMindMapSnapshot | null = null;
+let activeLibraryMapViewKey: string | null = null;
 const cacheListeners = new Set<() => void>();
 
 function notifyCacheListeners(): void {
@@ -125,12 +126,32 @@ function notifyCacheListeners(): void {
   }
 }
 
-onNimiSessionCleared(() => {
+function resetPrivateLibraryState(): void {
   cachedState = null;
   activeLibraryMapId = null;
   activeLibraryMapName = null;
   activeLibraryMapDirty = false;
   activeLibraryMapData = null;
+  activeLibraryMapViewKey = null;
+}
+
+/**
+ * Ensures cached listings and active library map state never leak across
+ * different Nimi account `viewKey`s even if called before a shell event arrives.
+ */
+function reconcileStorageViewKey(viewKey: string): boolean {
+  const cachedMismatch = cachedState !== null && cachedState.viewKey !== viewKey;
+  const activeMismatch = activeLibraryMapViewKey !== null && activeLibraryMapViewKey !== viewKey;
+  if (!cachedMismatch && !activeMismatch) {
+    return false;
+  }
+  resetPrivateLibraryState();
+  notifyCacheListeners();
+  return true;
+}
+
+onNimiSessionCleared(() => {
+  resetPrivateLibraryState();
   notifyCacheListeners();
 });
 
@@ -142,11 +163,7 @@ export function subscribeMapLibraryCache(listener: () => void): () => void {
 }
 
 export function clearMapLibraryCache(): void {
-  cachedState = null;
-  activeLibraryMapId = null;
-  activeLibraryMapName = null;
-  activeLibraryMapDirty = false;
-  activeLibraryMapData = null;
+  resetPrivateLibraryState();
   notifyCacheListeners();
 }
 
@@ -190,6 +207,9 @@ export function setActiveLibraryMap(
   activeLibraryMapId = id;
   activeLibraryMapName = id ? name : null;
   activeLibraryMapData = id ? data : null;
+  if (!id) {
+    activeLibraryMapViewKey = null;
+  }
   activeLibraryMapDirty = false;
   notifyCacheListeners();
 }
@@ -352,6 +372,7 @@ export async function listSavedMapsPassive(): Promise<{
   if (!scope) {
     return { connected: false, viewKey: null, entries: [] };
   }
+  reconcileStorageViewKey(scope.viewKey);
   const index = await readIndex(scope.client.storage);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   cachedState = {
@@ -380,6 +401,7 @@ export async function connectAndListSavedMaps(): Promise<ListSavedMapsResult> {
     throw new Error('Nimi PC Mind Map Library unavailable.');
   }
 
+  reconcileStorageViewKey(guard.scope.viewKey);
   const index = await readIndex(guard.scope.client.storage);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   cachedState = {
@@ -499,10 +521,11 @@ export async function saveMapToNimiPc(input: {
     return { status: 'connection-required', reason: 'disconnected', prompted: false };
   }
 
+  const switchedAccount = reconcileStorageViewKey(scope.viewKey);
   const storage = scope.client.storage;
   const cleanSnapshot = buildMindMapSnapshot(input.snapshot);
   const trimmedName = input.name.trim() || inferMapTitle(cleanSnapshot);
-  const id = input.id?.trim() || createMapId(trimmedName);
+  const id = (!switchedAccount && input.id?.trim()) || createMapId(trimmedName);
 
   const written = await writeMapPayload(storage, id, cleanSnapshot);
   const currentIndex = await readIndex(storage);
@@ -539,6 +562,7 @@ export async function saveMapToNimiPc(input: {
   activeLibraryMapId = nextEntry.id;
   activeLibraryMapName = nextEntry.name;
   activeLibraryMapData = cleanSnapshot;
+  activeLibraryMapViewKey = scope.viewKey;
   activeLibraryMapDirty = false;
   notifyCacheListeners();
 
@@ -565,6 +589,7 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
     throw new Error('Unable to load mind map from Nimi PC.');
   }
 
+  reconcileStorageViewKey(guard.scope.viewKey);
   const storage = guard.scope.client.storage;
   const index = await readIndex(storage);
   const entry = index?.entries.find((item) => item.id === entryId);
@@ -584,6 +609,7 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
   activeLibraryMapId = entry.id;
   activeLibraryMapName = entry.name;
   activeLibraryMapData = snapshot;
+  activeLibraryMapViewKey = guard.scope.viewKey;
   activeLibraryMapDirty = false;
   notifyCacheListeners();
   return { status: 'loaded', entry, snapshot };
@@ -605,6 +631,7 @@ export async function deleteMapFromNimiPc(entryId: string): Promise<DeleteMapRes
     throw new Error('Unable to delete mind map from Nimi PC.');
   }
 
+  reconcileStorageViewKey(guard.scope.viewKey);
   const storage = guard.scope.client.storage;
   const currentIndex = await readIndex(storage);
   const prevEntries = currentIndex?.entries ?? [];
@@ -624,6 +651,7 @@ export async function deleteMapFromNimiPc(entryId: string): Promise<DeleteMapRes
     activeLibraryMapId = null;
     activeLibraryMapName = null;
     activeLibraryMapData = null;
+    activeLibraryMapViewKey = null;
     activeLibraryMapDirty = false;
   }
 

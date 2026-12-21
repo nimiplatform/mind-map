@@ -61,6 +61,7 @@ import xmind from 'simple-mind-map/src/parse/xmind.js'
 import markdown from 'simple-mind-map/src/parse/markdown.js'
 import { mapMutations } from 'vuex'
 import Vue from 'vue'
+import { setActiveLibraryMap } from '@/nimi/map-storage'
 
 // 导入
 export default {
@@ -170,6 +171,7 @@ export default {
         return this.$message.error(this.$t('import.notSelectTip'))
       }
       this.$store.commit('setIsHandleLocalFile', false)
+      setActiveLibraryMap(null)
       let file = this.fileList[0]
       if (/\.(smm|json)$/.test(file.name)) {
         this.handleSmm(file)

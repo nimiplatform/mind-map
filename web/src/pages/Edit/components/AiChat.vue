@@ -26,6 +26,38 @@
               <span class="icon iconfont iconAIshengcheng"></span>
             </div>
             <div class="content" v-html="item.content"></div>
+            <div
+              v-if="item.proposals && item.proposals.length > 0 && !isCreating"
+              class="chatProposals"
+            >
+              <div
+                v-for="prop in item.proposals"
+                :key="prop.id"
+                class="chatProposalRow"
+                :class="[prop.status]"
+              >
+                <span class="chatProposalText">{{ prop.text }}</span>
+                <el-tag v-if="prop.status === 'accepted'" size="mini" type="success">
+                  {{ $t('nimi.acceptedTag') }}
+                </el-tag>
+                <el-tag v-else-if="prop.status === 'rejected'" size="mini" type="info">
+                  {{ $t('nimi.dismissedTag') }}
+                </el-tag>
+                <div v-else class="chatProposalActions">
+                  <el-button
+                    size="mini"
+                    type="primary"
+                    plain
+                    @click="acceptChatProposal(prop)"
+                  >
+                    {{ $t('nimi.acceptNodeBtn') }}
+                  </el-button>
+                  <el-button size="mini" type="text" @click="dismissChatProposal(prop)">
+                    {{ $t('nimi.dismissNodeBtn') }}
+                  </el-button>
+                </div>
+              </div>
+            </div>
             <div v-if="item.canApply && !isCreating" class="applyRow">
               <el-button
                 size="mini"
@@ -73,9 +105,16 @@ import { onNimiSessionCleared } from '@/nimi/runtime'
 import {
   extractMindMapOutline,
   looksLikeMarkdownOutline,
+  parseBranchChildrenMarkdown,
   parseFullMindMapMarkdown,
-  streamMindMapChat
+  streamMindMapChat,
+  stripHtmlToPlainText
 } from '@/nimi/ai-client'
+import {
+  acceptProposalNodeOntoTarget,
+  buildProposalNodes,
+  rejectProposalNode
+} from '@/nimi/proposals'
 
 let md = null
 
@@ -94,6 +133,7 @@ export default {
       text: '',
       chatList: [],
       isCreating: false,
+      activeNodes: [],
       abortController: null,
       unsubCleared: null
     }
@@ -112,15 +152,20 @@ export default {
     }
   },
   created() {
+    this.$bus.$on('node_active', this.onNodeActive)
     this.unsubCleared = onNimiSessionCleared(() => {
       this.stop()
     })
   },
   beforeDestroy() {
     this.stop()
+    this.$bus.$off('node_active', this.onNodeActive)
     if (this.unsubCleared) this.unsubCleared()
   },
   methods: {
+    onNodeActive(_node, activeNodeList = []) {
+      this.activeNodes = [...activeNodeList]
+    },
     onKeydown(e) {
       e.stopPropagation()
       if (e.keyCode === 13 && !e.shiftKey) {
@@ -159,7 +204,8 @@ export default {
         type: 'ai',
         content: '',
         rawText: '',
-        canApply: false
+        canApply: false,
+        proposals: []
       }
       this.chatList.push(userItem, aiItem)
       this.isCreating = true
@@ -220,6 +266,40 @@ export default {
       aiItem.rawText = result.text
       aiItem.content = md.render(result.text)
       aiItem.canApply = looksLikeMarkdownOutline(result.text)
+      if (aiItem.canApply) {
+        const targetNode = this.activeNodes[0] || this.mindMap?.renderer?.root || null
+        const targetTitle =
+          targetNode && typeof targetNode.getData === 'function'
+            ? stripHtmlToPlainText(targetNode.getData('text'))
+            : 'Branch'
+        aiItem.proposals = buildProposalNodes(
+          parseBranchChildrenMarkdown(result.text, targetTitle),
+          `chat-${aiItem.id}`
+        )
+      }
+    },
+
+    acceptChatProposal(proposal) {
+      const targetNode = this.activeNodes[0] || this.mindMap?.renderer?.root || null
+      const targetUid =
+        targetNode && typeof targetNode.getData === 'function'
+          ? targetNode.getData('uid') || targetNode.uid || null
+          : null
+      const accepted = acceptProposalNodeOntoTarget(
+        this.mindMap,
+        targetUid,
+        proposal,
+        targetNode
+      )
+      if (!accepted) {
+        this.$message.warning(this.$t('nimi.targetNodeMissing'))
+        return
+      }
+      this.$message.success(this.$t('nimi.nodeAcceptedSuccess', { text: proposal.text }))
+    },
+
+    dismissChatProposal(proposal) {
+      rejectProposalNode(proposal)
     },
 
     applyMessageOutline(rawText) {
@@ -357,6 +437,41 @@ export default {
           .icon {
             font-size: 18px;
             font-weight: bold;
+          }
+        }
+
+        .chatProposals {
+          margin-top: 10px;
+          padding-top: 8px;
+          border-top: 1px solid rgba(128, 128, 128, 0.2);
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+
+          .chatProposalRow {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 12px;
+
+            &.rejected .chatProposalText {
+              text-decoration: line-through;
+              opacity: 0.55;
+            }
+
+            .chatProposalText {
+              flex: 1;
+              min-width: 0;
+              word-break: break-word;
+            }
+
+            .chatProposalActions {
+              display: flex;
+              align-items: center;
+              gap: 4px;
+              flex-shrink: 0;
+            }
           }
         }
 

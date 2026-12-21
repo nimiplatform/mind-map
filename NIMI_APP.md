@@ -6,8 +6,8 @@ Simple Mind Map (思绪思维导图) is an open-source mind mapping studio adapt
 
 1. Open Simple Mind Map to edit immediately on the canvas—Guest Preview requires no sign-in. Press `Tab` to insert child nodes, `Enter` for sibling nodes, double-click to edit rich text, and use the right sidebar to switch layouts, themes, node styles, or outline mode.
 2. Click the **AI** button in the top toolbar (or right-click any node and choose **AI Continuation** / open **AI Chat** from the bottom-right menu) to open Nimi AI powered by your connected Nimi PC:
-   - **Generate Full Mind Map**: Enter a topic or paste notes/documents to stream a complete multi-level mind map directly onto the canvas.
-   - **Expand Selected Branch**: Right-click any node (or open AI Architect with a node selected) to stream structured sub-branches under that node.
+   - **Generate Full Mind Map**: Enter a topic or paste notes/documents to stream structured node proposals, review and accept nodes individually or insert selected branches, or apply the selected outline onto the canvas.
+   - **Expand Selected Branch**: Right-click any node (or open AI Architect with a node selected) to stream proposed sub-branches and accept them per node onto that branch without disturbing existing nodes or edits.
    - **Summarize / Reorganize Map**: Distill or restructure the current mind map into a clean executive hierarchy.
    - **AI Dialogue**: Discuss ideas and refine structure interactively in the AI sidebar.
    - **AI Node Artwork (optional)**: Select a node, open the **Image** dialog (or the AI Artwork tab), describe an illustration, and generate cover artwork onto the node via the optional `illustration` slot.
