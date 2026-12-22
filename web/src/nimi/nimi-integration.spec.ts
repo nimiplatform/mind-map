@@ -17,7 +17,9 @@ import {
   attachNimiShell,
   getActiveNimiOperationCount,
   getNimiSessionState,
+  getPassiveNimiScope,
   initNimiLifecycle,
+  isNimiSessionRevoked,
   isNimiSlotConfigured,
   onNimiSessionCleared,
   registerActiveNimiOperation,
@@ -204,7 +206,10 @@ function createFakeShell(
       identity: initialScope
         ? { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } }
         : { status: 'signed-out' },
-      view: initialScope ? { viewKey: initialScope.viewKey, scope: initialScope } : null,
+      view: (initialScope ? { viewKey: initialScope.viewKey, scope: initialScope } : null) as {
+        viewKey: string;
+        scope: NimiAppScope | null;
+      } | null,
       revoked: false,
     },
     getSlotState: vi.fn((slotId: string) => slotStates[slotId] ?? null),
@@ -1499,5 +1504,251 @@ describe('Simple Mind Map Nimi integration', () => {
     const filteredMap = collectSelectedFullMapTree(fullProposal);
     expect(filteredMap?.data.text).toBe('Plan');
     expect(filteredMap?.children?.map((c) => c.data.text)).toEqual(['Keep Branch']);
+  });
+
+  it('preserves dirty unsaved local mind-map edits across same-identity transient disconnect, reconnect, library refresh, stale load, and concurrent save', async () => {
+    const { storage } = createMockStorage();
+    const ac1 = new AbortController();
+    const scope1 = {
+      viewKey: 'connection-1',
+      signal: ac1.signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+
+    // 1. Hosted Web: stable snapshot.view.viewKey = 'web-1' while scope.viewKey rotates 'connection-1' -> 'connection-2'
+    const shell = createFakeShell(scope1);
+    shell.snapshot.view = { viewKey: 'web-1', scope: scope1 };
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scope1 }));
+
+    const saved = await saveMapToNimiPc({
+      name: 'Roadmap v1',
+      snapshot: sampleMindMap('Roadmap v1'),
+    });
+    expect(saved.status).toBe('saved');
+    const mapId = saved.status === 'saved' ? saved.entry.id : '';
+    expect(getActiveLibraryMapId()).toBe(mapId);
+
+    // User edits the map locally before disconnect
+    updateActiveLibraryMapInMemory(sampleMindMap('Roadmap v2 Unsaved Local Edit'));
+    expect(isActiveLibraryMapDirty()).toBe(true);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Roadmap v2 Unsaved Local Edit');
+
+    // Start a slow remote load right before transient disconnect
+    let resolveStaleLoad!: (value: { value: unknown; sizeBytes: number }) => void;
+    let markPayloadReadStarted!: () => void;
+    const payloadReadStarted = new Promise<void>((resolve) => {
+      markPayloadReadStarted = resolve;
+    });
+    const staleLoadPromise = new Promise<{ value: unknown; sizeBytes: number }>((resolve) => {
+      resolveStaleLoad = resolve;
+    });
+    const originalReadJson = storage.readJson.getMockImplementation()!;
+    storage.readJson
+      .mockImplementationOnce(originalReadJson)
+      .mockImplementationOnce(async () => {
+        markPayloadReadStarted();
+        return staleLoadPromise;
+      });
+    const pendingStaleLoad = loadMapFromNimiPc(mapId);
+    await payloadReadStarted;
+
+    // Transient disconnect aborts connection-1, retains web-1
+    ac1.abort();
+    shell.scope = null;
+    shell.snapshot = {
+      identity: { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } },
+      view: { viewKey: 'web-1', scope: null },
+      revoked: false,
+    };
+    shell.dispatch('nimi:scope-change', {
+      scope: null,
+      viewKey: 'web-1',
+      retained: true,
+      reason: 'transient-disconnect',
+    });
+    shell.dispatch('nimi:disconnected', { manual: false, retained: true });
+    shell.dispatch('nimi:state-change', { snapshot: shell.snapshot });
+
+    // User keeps editing offline
+    updateActiveLibraryMapInMemory(sampleMindMap('Roadmap v3 Offline Local Edit'));
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Roadmap v3 Offline Local Edit');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+
+    // Stale pre-disconnect load resolves late -> MUST fail closed and NEVER overwrite v3!
+    resolveStaleLoad({ value: sampleMindMap('Roadmap v1'), sizeBytes: 128 });
+    const staleLoadOutcome = await pendingStaleLoad;
+    expect(staleLoadOutcome.status).toBe('connection-required');
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Roadmap v3 Offline Local Edit');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+
+    // Reconnect on same viewKey 'web-1' with rotating scope.viewKey = 'connection-2'
+    const ac2 = new AbortController();
+    const scope2 = {
+      viewKey: 'connection-2',
+      signal: ac2.signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    shell.scope = scope2;
+    shell.snapshot = {
+      identity: { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } },
+      view: { viewKey: 'web-1', scope: scope2 },
+      revoked: false,
+    };
+    shell.dispatch('nimi:scope-change', {
+      scope: scope2,
+      viewKey: 'web-1',
+      retained: true,
+      reason: 'connected',
+    });
+    shell.dispatch('nimi:state-change', { snapshot: shell.snapshot });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scope2 }));
+
+    // Reconnect library refreshes (both passive & dialog connectAndListSavedMaps) must NOT overwrite dirty v3
+    const passiveRefreshed = await listSavedMapsPassive();
+    expect(passiveRefreshed.connected).toBe(true);
+    expect(passiveRefreshed.viewKey).toBe('web-1');
+    const dialogRefreshed = await connectAndListSavedMaps();
+    expect(dialogRefreshed).toMatchObject({ status: 'connected', viewKey: 'web-1' });
+    expect(getActiveLibraryMapId()).toBe(mapId);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Roadmap v3 Offline Local Edit');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+
+    // 2. Newer local edits made while saveMapToNimiPc is in-flight are NOT overwritten by older save snapshot
+    let resolveInFlightWrite!: () => void;
+    let markWriteStarted!: () => void;
+    const writeStarted = new Promise<void>((resolve) => {
+      markWriteStarted = resolve;
+    });
+    const originalWriteJson = storage.writeJson.getMockImplementation()!;
+    storage.writeJson.mockImplementationOnce(
+      async (relPath: string, val: unknown) =>
+        new Promise((resolve) => {
+          resolveInFlightWrite = () => resolve(originalWriteJson(relPath, val));
+          markWriteStarted();
+        })
+    );
+    const savePromise = saveMapToNimiPc({
+      id: mapId,
+      name: 'Roadmap v3',
+      snapshot: sampleMindMap('Roadmap v3 Offline Local Edit'),
+    });
+    await writeStarted;
+    updateActiveLibraryMapInMemory(sampleMindMap('Roadmap v4 Concurrent Edit During Save'));
+    resolveInFlightWrite();
+    const saveOutcome = await savePromise;
+    expect(saveOutcome.status).toBe('saved');
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Roadmap v4 Concurrent Edit During Save');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+
+    // 3. Desktop (managed-web): same identity ('identity-1') rotating connection-1 -> connection-2 preserves dirty edits,
+    //    while switching to a different identity ('identity-2') immediately clears private library state!
+    resetNimiLifecycleForTests();
+    clearMapLibraryCache();
+    const deskAc1 = new AbortController();
+    const deskScope1 = {
+      viewKey: 'connection-1',
+      signal: deskAc1.signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    const deskShell = createFakeShell(deskScope1);
+    attachNimiShell(deskShell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: deskScope1 }));
+    await saveMapToNimiPc({ name: 'Desktop Draft', snapshot: sampleMindMap('Desktop Draft v1') });
+    const deskMapId = getActiveLibraryMapId();
+    updateActiveLibraryMapInMemory(sampleMindMap('Desktop Draft v2 Dirty'));
+
+    // Same identity rotates connection-1 -> null -> connection-2
+    deskAc1.abort();
+    deskShell.scope = null;
+    deskShell.snapshot = {
+      identity: { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } },
+      view: null,
+      revoked: false,
+    };
+    deskShell.dispatch('nimi:state-change', { snapshot: deskShell.snapshot });
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Desktop Draft v2 Dirty');
+
+    const deskScope2 = {
+      viewKey: 'connection-2',
+      signal: new AbortController().signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    deskShell.scope = deskScope2;
+    deskShell.snapshot = {
+      identity: { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } },
+      view: { viewKey: 'connection-2', scope: deskScope2 },
+      revoked: false,
+    };
+    deskShell.dispatch('nimi:scope-change', {
+      scope: deskScope2,
+      viewKey: 'connection-2',
+      retained: false,
+      reason: 'connected',
+    });
+    deskShell.dispatch('nimi:state-change', { snapshot: deskShell.snapshot });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: deskScope2 }));
+    await connectAndListSavedMaps();
+    expect(getActiveLibraryMapId()).toBe(deskMapId);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Desktop Draft v2 Dirty');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+
+    // Different identity ('identity-2') MUST clear private library state immediately
+    const deskScopeB = {
+      viewKey: 'connection-3',
+      signal: new AbortController().signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    deskShell.scope = deskScopeB;
+    deskShell.snapshot = {
+      identity: { status: 'signed-in', viewKey: 'identity-2', user: { displayName: 'Bob', handle: 'bob' } },
+      view: { viewKey: 'connection-3', scope: deskScopeB },
+      revoked: false,
+    };
+    deskShell.dispatch('nimi:state-change', { snapshot: deskShell.snapshot });
+    expect(getActiveLibraryMapId()).toBeNull();
+    expect(getActiveLibraryMapData()).toBeNull();
+  });
+
+  it('respects late-mount snapshot.revoked === true and fails closed on storage operations while revoked', async () => {
+    const { storage } = createMockStorage();
+    const revokedShell = createFakeShell(null);
+    revokedShell.snapshot = {
+      identity: { status: 'signed-out' },
+      view: null,
+      revoked: true,
+    };
+    const clearSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearSpy);
+
+    attachNimiShell(revokedShell as unknown as NimiShellElement);
+    expect(getNimiSessionState().revoked).toBe(true);
+    expect(isNimiSessionRevoked()).toBe(true);
+    expect(getPassiveNimiScope()).toBeNull();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(clearSpy).toHaveBeenCalledWith('Nimi session revoked');
+
+    // Duplicate nimi:revoked does not double-fire clear
+    revokedShell.dispatch('nimi:revoked', {});
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+
+    // Even if a stale scope were returned while revoked, storage operations fail closed without I/O
+    const staleScope = {
+      viewKey: 'connection-stale',
+      signal: new AbortController().signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: staleScope }));
+    const listRes = await connectAndListSavedMaps();
+    const saveRes = await saveMapToNimiPc({ name: 'Blocked', snapshot: sampleMindMap('Blocked') });
+    const loadRes = await loadMapFromNimiPc('any-id');
+    const delRes = await deleteMapFromNimiPc('any-id');
+    expect(listRes).toEqual({ status: 'connection-required', reason: 'revoked', prompted: false });
+    expect(saveRes).toEqual({ status: 'connection-required', reason: 'revoked', prompted: false });
+    expect(loadRes).toEqual({ status: 'connection-required', reason: 'revoked', prompted: false });
+    expect(delRes).toEqual({ status: 'connection-required', reason: 'revoked', prompted: false });
+    expect(storage.readJson).not.toHaveBeenCalled();
+    expect(storage.writeJson).not.toHaveBeenCalled();
+    unsub();
   });
 });

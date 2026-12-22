@@ -2,9 +2,11 @@ import type { NimiAppScope, NimiRequireRuntimeReason } from '@nimiplatform/app-s
 import { isNimiStorageNotFoundError } from '@nimiplatform/sdk/app';
 import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
 import {
+  getNimiSessionGeneration,
   getPassiveNimiScope,
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
+  isNimiSessionRevoked,
   onNimiSessionCleared,
   resolveStorageViewKey,
 } from './runtime';
@@ -115,7 +117,16 @@ let activeLibraryMapName: string | null = null;
 let activeLibraryMapDirty = false;
 let activeLibraryMapData: SimpleMindMapSnapshot | null = null;
 let activeLibraryMapViewKey: string | null = null;
+let activeLibraryMapRevision = 0;
 const cacheListeners = new Set<() => void>();
+
+function isStaleOrRevokedScope(scope: NimiAppScope, startSessionGen: number): boolean {
+  return (
+    scope.signal.aborted ||
+    isNimiSessionRevoked() ||
+    getNimiSessionGeneration() !== startSessionGen
+  );
+}
 
 function notifyCacheListeners(): void {
   for (const listener of cacheListeners) {
@@ -134,6 +145,7 @@ function resetPrivateLibraryState(): void {
   activeLibraryMapDirty = false;
   activeLibraryMapData = null;
   activeLibraryMapViewKey = null;
+  activeLibraryMapRevision += 1;
 }
 
 /**
@@ -197,6 +209,7 @@ export function updateActiveLibraryMapInMemory(patch: Partial<SimpleMindMapSnaps
     ...patch,
   };
   activeLibraryMapDirty = true;
+  activeLibraryMapRevision += 1;
   notifyCacheListeners();
 }
 
@@ -212,6 +225,7 @@ export function setActiveLibraryMap(
     activeLibraryMapViewKey = null;
   }
   activeLibraryMapDirty = false;
+  activeLibraryMapRevision += 1;
   notifyCacheListeners();
 }
 
@@ -374,8 +388,15 @@ export async function listSavedMapsPassive(): Promise<{
     return { connected: false, viewKey: null, entries: [] };
   }
   const viewKey = resolveStorageViewKey(scope);
+  if (!viewKey) {
+    return { connected: false, viewKey: null, entries: [] };
+  }
+  const startSessionGen = getNimiSessionGeneration();
   reconcileStorageViewKey(viewKey);
   const index = await readIndex(scope.client.storage);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return { connected: false, viewKey: null, entries: [] };
+  }
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   cachedState = {
     viewKey,
@@ -403,9 +424,25 @@ export async function connectAndListSavedMaps(): Promise<ListSavedMapsResult> {
     throw new Error('Nimi PC Mind Map Library unavailable.');
   }
 
-  const viewKey = resolveStorageViewKey(guard.scope);
+  const scope = guard.scope;
+  const viewKey = resolveStorageViewKey(scope);
+  if (scope.signal.aborted || !viewKey) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
+  const startSessionGen = getNimiSessionGeneration();
   reconcileStorageViewKey(viewKey);
-  const index = await readIndex(guard.scope.client.storage);
+  const index = await readIndex(scope.client.storage);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   cachedState = {
     viewKey,
@@ -520,19 +557,40 @@ export async function saveMapToNimiPc(input: {
   }
 
   const scope = guard.scope;
-  if (scope.signal.aborted) {
-    return { status: 'connection-required', reason: 'disconnected', prompted: false };
+  const viewKey = resolveStorageViewKey(scope);
+  if (scope.signal.aborted || !viewKey) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
   }
 
-  const viewKey = resolveStorageViewKey(scope);
+  const startSessionGen = getNimiSessionGeneration();
   const switchedAccount = reconcileStorageViewKey(viewKey);
+  const startMapRevision = activeLibraryMapRevision;
+  const startActiveMapId = activeLibraryMapId;
   const storage = scope.client.storage;
   const cleanSnapshot = buildMindMapSnapshot(input.snapshot);
   const trimmedName = input.name.trim() || inferMapTitle(cleanSnapshot);
   const id = (!switchedAccount && input.id?.trim()) || createMapId(trimmedName);
 
   const written = await writeMapPayload(storage, id, cleanSnapshot);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
   const currentIndex = await readIndex(storage);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
   const prevEntries = currentIndex?.entries ?? [];
   const previousEntry = prevEntries.find((item) => item.id === id);
 
@@ -549,6 +607,13 @@ export async function saveMapToNimiPc(input: {
 
   const mergedEntries = [nextEntry, ...prevEntries.filter((item) => item.id !== id)];
   const nextIndex = await writeIndex(storage, mergedEntries, currentIndex?.revision ?? 0);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
 
   if (previousEntry && previousEntry.path !== nextEntry.path) {
     if (previousEntry.storageKind === 'assets') {
@@ -563,11 +628,22 @@ export async function saveMapToNimiPc(input: {
     entries: [...nextIndex.entries],
     revision: nextIndex.revision,
   };
-  activeLibraryMapId = nextEntry.id;
-  activeLibraryMapName = nextEntry.name;
-  activeLibraryMapData = cleanSnapshot;
-  activeLibraryMapViewKey = viewKey;
-  activeLibraryMapDirty = false;
+  const editedDuringSave =
+    activeLibraryMapRevision !== startMapRevision &&
+    (startActiveMapId === null || activeLibraryMapId === startActiveMapId || activeLibraryMapId === nextEntry.id);
+  if (editedDuringSave) {
+    activeLibraryMapId = nextEntry.id;
+    activeLibraryMapName = nextEntry.name;
+    activeLibraryMapViewKey = viewKey;
+    activeLibraryMapDirty = true;
+  } else {
+    activeLibraryMapId = nextEntry.id;
+    activeLibraryMapName = nextEntry.name;
+    activeLibraryMapData = cleanSnapshot;
+    activeLibraryMapViewKey = viewKey;
+    activeLibraryMapDirty = false;
+    activeLibraryMapRevision += 1;
+  }
   notifyCacheListeners();
 
   return {
@@ -593,10 +669,26 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
     throw new Error('Unable to load mind map from Nimi PC.');
   }
 
-  const viewKey = resolveStorageViewKey(guard.scope);
+  const scope = guard.scope;
+  const viewKey = resolveStorageViewKey(scope);
+  if (scope.signal.aborted || !viewKey) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
+  const startSessionGen = getNimiSessionGeneration();
   reconcileStorageViewKey(viewKey);
-  const storage = guard.scope.client.storage;
+  const storage = scope.client.storage;
   const index = await readIndex(storage);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
   const entry = index?.entries.find((item) => item.id === entryId);
   if (!entry) {
     return { status: 'not-found' };
@@ -606,16 +698,31 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
   try {
     snapshot = await readMapPayload(storage, entry);
   } catch (error) {
+    if (isStaleOrRevokedScope(scope, startSessionGen)) {
+      return {
+        status: 'connection-required',
+        reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+        prompted: false,
+      };
+    }
     if (isNimiStorageNotFoundError(error)) {
       return { status: 'not-found' };
     }
     throw error;
+  }
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
   }
   activeLibraryMapId = entry.id;
   activeLibraryMapName = entry.name;
   activeLibraryMapData = snapshot;
   activeLibraryMapViewKey = viewKey;
   activeLibraryMapDirty = false;
+  activeLibraryMapRevision += 1;
   notifyCacheListeners();
   return { status: 'loaded', entry, snapshot };
 }
@@ -636,14 +743,37 @@ export async function deleteMapFromNimiPc(entryId: string): Promise<DeleteMapRes
     throw new Error('Unable to delete mind map from Nimi PC.');
   }
 
-  const viewKey = resolveStorageViewKey(guard.scope);
+  const scope = guard.scope;
+  const viewKey = resolveStorageViewKey(scope);
+  if (scope.signal.aborted || !viewKey) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
+  const startSessionGen = getNimiSessionGeneration();
   reconcileStorageViewKey(viewKey);
-  const storage = guard.scope.client.storage;
+  const storage = scope.client.storage;
   const currentIndex = await readIndex(storage);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
   const prevEntries = currentIndex?.entries ?? [];
   const target = prevEntries.find((item) => item.id === entryId);
   const remaining = prevEntries.filter((item) => item.id !== entryId);
   const nextIndex = await writeIndex(storage, remaining, currentIndex?.revision ?? 0);
+  if (isStaleOrRevokedScope(scope, startSessionGen)) {
+    return {
+      status: 'connection-required',
+      reason: isNimiSessionRevoked() ? 'revoked' : 'disconnected',
+      prompted: false,
+    };
+  }
 
   if (target) {
     if (target.storageKind === 'assets') {
@@ -659,6 +789,7 @@ export async function deleteMapFromNimiPc(entryId: string): Promise<DeleteMapRes
     activeLibraryMapData = null;
     activeLibraryMapViewKey = null;
     activeLibraryMapDirty = false;
+    activeLibraryMapRevision += 1;
   }
 
   cachedState = {
