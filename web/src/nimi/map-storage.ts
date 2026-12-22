@@ -124,7 +124,8 @@ function isStaleOrRevokedScope(scope: NimiAppScope, startSessionGen: number): bo
   return (
     scope.signal.aborted ||
     isNimiSessionRevoked() ||
-    getNimiSessionGeneration() !== startSessionGen
+    getNimiSessionGeneration() !== startSessionGen ||
+    resolveStorageViewKey(scope) === null
   );
 }
 

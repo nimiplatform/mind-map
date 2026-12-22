@@ -24,6 +24,7 @@ import {
   onNimiSessionCleared,
   registerActiveNimiOperation,
   resetNimiLifecycleForTests,
+  resolveStorageViewKey,
   setRequireRuntimeOverride,
   shouldClearPrivateCachesOnScopeLoss,
 } from './runtime';
@@ -963,13 +964,16 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(isNimiStorageNotFoundError(new Error('network timeout'))).toBe(false);
 
     const { storage, jsonStore, assetStore } = createMockStorage();
+    const storageScope = {
+      viewKey: 'vk-storage',
+      signal: new AbortController().signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    const storageShell = createFakeShell(storageScope);
+    attachNimiShell(storageShell as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({
       ok: true as const,
-      scope: {
-        viewKey: 'vk-storage',
-        signal: new AbortController().signal,
-        client: { storage },
-      } as unknown as NimiAppScope,
+      scope: storageScope,
     }));
 
     // 1. Fresh account: readJson throws BridgeError('not-found') -> returns empty library cleanly
@@ -1238,6 +1242,8 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(getActiveLibraryMapId()).toBe(savedAId);
 
     // 2. Direct cross-account viewKey switch at storage layer clears Account A cache & active map ID
+    shell.scope = scopeB;
+    shell.snapshot.view = { viewKey: scopeB.viewKey, scope: scopeB };
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
     const listedB = await connectAndListSavedMaps();
     expect(listedB).toEqual({ status: 'connected', viewKey: 'vk-acct-b', entries: [] });
@@ -1245,8 +1251,12 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(getActiveLibraryMapId()).toBeNull();
 
     // Even if a stale caller passes Account A's map ID after switching to Account B, storage generates a fresh Account B ID
+    shell.scope = scopeA;
+    shell.snapshot.view = { viewKey: scopeA.viewKey, scope: scopeA };
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
     await saveMapToNimiPc({ id: savedAId, name: 'Alice Map', snapshot: sampleMindMap('Alice Map') });
+    shell.scope = scopeB;
+    shell.snapshot.view = { viewKey: scopeB.viewKey, scope: scopeB };
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
     const savedB = await saveMapToNimiPc({
       id: savedAId,
@@ -1750,5 +1760,72 @@ describe('Simple Mind Map Nimi integration', () => {
     expect(storage.readJson).not.toHaveBeenCalled();
     expect(storage.writeJson).not.toHaveBeenCalled();
     unsub();
+  });
+
+  it('returns null from resolveStorageViewKey for stale/superseded scopes (revoked: false) and fails closed in map-storage without clearing dirty edits', async () => {
+    const activeStore = createMockStorage();
+    const staleStore = createMockStorage();
+    const activeScope = {
+      viewKey: 'connection-active',
+      signal: new AbortController().signal,
+      client: { storage: activeStore.storage },
+    } as unknown as NimiAppScope;
+    const staleScope = {
+      viewKey: 'connection-stale-ephemeral',
+      signal: new AbortController().signal,
+      client: { storage: staleStore.storage },
+    } as unknown as NimiAppScope;
+
+    const shell = createFakeShell(activeScope);
+    shell.snapshot.view = { viewKey: 'web-1', scope: activeScope };
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: activeScope }));
+
+    const saved = await saveMapToNimiPc({
+      name: 'Active Roadmap',
+      snapshot: sampleMindMap('Active Roadmap v1'),
+    });
+    expect(saved.status).toBe('saved');
+    const activeMapId = getActiveLibraryMapId();
+    expect(activeMapId).toBeTruthy();
+
+    // Make unsaved dirty edits in memory
+    updateActiveLibraryMapInMemory(sampleMindMap('Active Roadmap Dirty Local Edit'));
+    expect(isActiveLibraryMapDirty()).toBe(true);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Active Roadmap Dirty Local Edit');
+
+    // Stale/superseded scope (snapshot.view.scope !== staleScope, revoked: false) MUST fail closed
+    expect(isNimiSessionRevoked()).toBe(false);
+    expect(resolveStorageViewKey(activeScope)).toBe('web-1');
+    expect(resolveStorageViewKey(staleScope)).toBeNull();
+
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: staleScope }));
+    const listRes = await connectAndListSavedMaps();
+    const saveRes = await saveMapToNimiPc({
+      id: activeMapId!,
+      name: 'Should Not Write',
+      snapshot: sampleMindMap('Should Not Write'),
+    });
+    const loadRes = await loadMapFromNimiPc(activeMapId!);
+    const delRes = await deleteMapFromNimiPc(activeMapId!);
+
+    expect(listRes).toEqual({ status: 'connection-required', reason: 'disconnected', prompted: false });
+    expect(saveRes).toEqual({ status: 'connection-required', reason: 'disconnected', prompted: false });
+    expect(loadRes).toEqual({ status: 'connection-required', reason: 'disconnected', prompted: false });
+    expect(delRes).toEqual({ status: 'connection-required', reason: 'disconnected', prompted: false });
+
+    // Zero storage I/O performed on staleScope
+    expect(staleStore.storage.readJson).not.toHaveBeenCalled();
+    expect(staleStore.storage.writeJson).not.toHaveBeenCalled();
+    expect(staleStore.storage.removeJson).not.toHaveBeenCalled();
+
+    // Dirty local edits remain completely intact (not cleared by stale scope rejection)
+    expect(getActiveLibraryMapId()).toBe(activeMapId);
+    expect(getActiveLibraryMapData()?.root.data.text).toBe('Active Roadmap Dirty Local Edit');
+    expect(isActiveLibraryMapDirty()).toBe(true);
+
+    // Detached/null shell also fails closed instead of leaking ephemeral scope.viewKey
+    resetNimiLifecycleForTests();
+    expect(resolveStorageViewKey(staleScope)).toBeNull();
   });
 });

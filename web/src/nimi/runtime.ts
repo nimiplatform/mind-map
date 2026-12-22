@@ -328,7 +328,7 @@ function isSameIdentityConnectionRotation(
 export function resolveStorageViewKey(scope: NimiAppScope): string | null {
   const shell = attachedShell ?? (typeof document !== 'undefined' ? getNimiShell() : null);
   const snapshot = shell?.snapshot;
-  if (sessionRevoked || snapshot?.revoked) {
+  if (sessionRevoked || snapshot?.revoked || scope.signal.aborted) {
     return null;
   }
   const view = snapshot?.view;
@@ -341,12 +341,12 @@ export function resolveStorageViewKey(scope: NimiAppScope): string | null {
     ) {
       return activeViewKey;
     }
-    return view.viewKey;
+    return view.viewKey || null;
   }
-  if (activeScope === scope && activeViewKey !== null) {
+  if (!snapshot && activeScope === scope && activeViewKey !== null) {
     return activeViewKey;
   }
-  return scope.viewKey || null;
+  return null;
 }
 
 function syncFromShell(shell: NimiShellElement, snapshot = shell.snapshot): void {
