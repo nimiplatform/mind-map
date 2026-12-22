@@ -19,6 +19,7 @@ import {
   getNimiSessionState,
   initNimiLifecycle,
   isNimiSlotConfigured,
+  onNimiSessionCleared,
   registerActiveNimiOperation,
   resetNimiLifecycleForTests,
   setRequireRuntimeOverride,
@@ -199,15 +200,13 @@ function createFakeShell(
   const listeners = new Map<string, Set<(event: CustomEvent) => void>>();
   return {
     scope: initialScope,
-    snapshot: initialScope
-      ? {
-          identity: {
-            status: 'signed-in',
-            user: { displayName: 'Alice', handle: 'alice' },
-          },
-          pendingRevocation: false,
-        }
-      : { identity: { status: 'signed-out' }, pendingRevocation: false },
+    snapshot: {
+      identity: initialScope
+        ? { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } }
+        : { status: 'signed-out' },
+      view: initialScope ? { viewKey: initialScope.viewKey, scope: initialScope } : null,
+      revoked: false,
+    },
     getSlotState: vi.fn((slotId: string) => slotStates[slotId] ?? null),
     addEventListener: vi.fn((type: string, cb: (event: CustomEvent) => void) => {
       if (!listeners.has(type)) listeners.set(type, new Set());
@@ -1030,6 +1029,39 @@ describe('Simple Mind Map Nimi integration', () => {
     }
   });
 
+  it('retains the map ID across connection rotation and clears it on snapshot-only revocation', async () => {
+    const { storage } = createMockStorage();
+    const scope = {
+      viewKey: 'connection-1',
+      signal: new AbortController().signal,
+      client: { storage },
+    } as unknown as NimiAppScope;
+    const shell = createFakeShell(scope);
+    shell.snapshot.view = { viewKey: 'web-1', scope };
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope }));
+    await saveMapToNimiPc({ name: 'Draft', snapshot: sampleMindMap('Draft') });
+    const mapId = getActiveLibraryMapId();
+    expect(mapId).toBeTruthy();
+    const clear = vi.fn();
+    const unsubscribe = onNimiSessionCleared(clear);
+    shell.dispatch('nimi:state-change', { snapshot: { ...shell.snapshot, view: null } });
+    expect(getActiveLibraryMapId()).toBe(mapId);
+    const next = { ...scope, viewKey: 'connection-2', signal: new AbortController().signal };
+    shell.snapshot.view = { viewKey: 'web-1', scope: next };
+    shell.dispatch('nimi:scope-change', { viewKey: 'web-1', scope: next, retained: true, reason: 'connected' });
+    shell.dispatch('nimi:state-change', { snapshot: shell.snapshot });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: next }));
+    const listed = await connectAndListSavedMaps();
+    expect(listed).toMatchObject({ status: 'connected', viewKey: 'web-1' });
+    expect(getActiveLibraryMapId()).toBe(mapId);
+    expect(clear).not.toHaveBeenCalled();
+    shell.dispatch('nimi:state-change', { snapshot: { ...shell.snapshot, revoked: true, view: null } });
+    expect(clear).toHaveBeenCalledWith('Nimi session revoked');
+    expect(getActiveLibraryMapId()).toBeNull();
+    unsubscribe();
+  });
+
   it('preserves active mind map state on transient nimi:scope-change disconnect and clears private Nimi PC cache only on explicit sign-out or revocation', async () => {
     expect(
       shouldClearPrivateCachesOnScopeLoss({ retained: true, reason: 'transient-disconnect' })
@@ -1176,13 +1208,15 @@ describe('Simple Mind Map Nimi integration', () => {
 
     // 1. Attach before shell upgrades, then sync when nimi:ready fires
     const shell = createFakeShell(null);
+    Reflect.deleteProperty(shell, 'snapshot');
     attachNimiShell(shell as unknown as NimiShellElement);
     expect(getNimiSessionState().connected).toBe(false);
 
     shell.scope = scopeA;
     shell.snapshot = {
-      identity: { status: 'signed-in', user: { displayName: 'Alice', handle: 'alice' } },
-      pendingRevocation: false,
+      identity: { status: 'signed-in', viewKey: 'identity-1', user: { displayName: 'Alice', handle: 'alice' } },
+      view: { viewKey: scopeA.viewKey, scope: scopeA },
+      revoked: false,
     };
     shell.dispatch('nimi:ready', { shell, snapshot: shell.snapshot });
     expect(getNimiSessionState().connected).toBe(true);
@@ -1219,15 +1253,15 @@ describe('Simple Mind Map Nimi integration', () => {
       expect(savedB.entry.id).not.toBe(savedAId);
     }
 
-    // 3. Explicit signed-out via nimi:state-change clears private caches even without pendingRevocation
+    // 3. Explicit signed-out via nimi:state-change clears private caches without revocation
     shell.dispatch('nimi:state-change', {
       snapshot: {
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
         busy: 'none',
         issue: null,
-        pendingRevocation: false,
-        webView: null,
+        revoked: false,
+        view: null,
       },
     });
     expect(getCachedSavedMaps()).toHaveLength(0);

@@ -6,6 +6,7 @@ import {
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
   onNimiSessionCleared,
+  resolveStorageViewKey,
 } from './runtime';
 import { stripHtmlToPlainText, type MindMapTreeNode } from './ai-client';
 
@@ -372,16 +373,17 @@ export async function listSavedMapsPassive(): Promise<{
   if (!scope) {
     return { connected: false, viewKey: null, entries: [] };
   }
-  reconcileStorageViewKey(scope.viewKey);
+  const viewKey = resolveStorageViewKey(scope);
+  reconcileStorageViewKey(viewKey);
   const index = await readIndex(scope.client.storage);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey,
     entries,
     revision: index?.revision ?? 0,
   };
   notifyCacheListeners();
-  return { connected: true, viewKey: scope.viewKey, entries };
+  return { connected: true, viewKey, entries };
 }
 
 /** Explicit user-initiated connect & list for the Nimi PC Mind Map Library dialog. */
@@ -401,18 +403,19 @@ export async function connectAndListSavedMaps(): Promise<ListSavedMapsResult> {
     throw new Error('Nimi PC Mind Map Library unavailable.');
   }
 
-  reconcileStorageViewKey(guard.scope.viewKey);
+  const viewKey = resolveStorageViewKey(guard.scope);
+  reconcileStorageViewKey(viewKey);
   const index = await readIndex(guard.scope.client.storage);
   const entries = [...(index?.entries ?? [])].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
   cachedState = {
-    viewKey: guard.scope.viewKey,
+    viewKey,
     entries,
     revision: index?.revision ?? 0,
   };
   notifyCacheListeners();
   return {
     status: 'connected',
-    viewKey: guard.scope.viewKey,
+    viewKey,
     entries,
   };
 }
@@ -521,7 +524,8 @@ export async function saveMapToNimiPc(input: {
     return { status: 'connection-required', reason: 'disconnected', prompted: false };
   }
 
-  const switchedAccount = reconcileStorageViewKey(scope.viewKey);
+  const viewKey = resolveStorageViewKey(scope);
+  const switchedAccount = reconcileStorageViewKey(viewKey);
   const storage = scope.client.storage;
   const cleanSnapshot = buildMindMapSnapshot(input.snapshot);
   const trimmedName = input.name.trim() || inferMapTitle(cleanSnapshot);
@@ -555,14 +559,14 @@ export async function saveMapToNimiPc(input: {
   }
 
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey,
     entries: [...nextIndex.entries],
     revision: nextIndex.revision,
   };
   activeLibraryMapId = nextEntry.id;
   activeLibraryMapName = nextEntry.name;
   activeLibraryMapData = cleanSnapshot;
-  activeLibraryMapViewKey = scope.viewKey;
+  activeLibraryMapViewKey = viewKey;
   activeLibraryMapDirty = false;
   notifyCacheListeners();
 
@@ -589,7 +593,8 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
     throw new Error('Unable to load mind map from Nimi PC.');
   }
 
-  reconcileStorageViewKey(guard.scope.viewKey);
+  const viewKey = resolveStorageViewKey(guard.scope);
+  reconcileStorageViewKey(viewKey);
   const storage = guard.scope.client.storage;
   const index = await readIndex(storage);
   const entry = index?.entries.find((item) => item.id === entryId);
@@ -609,7 +614,7 @@ export async function loadMapFromNimiPc(entryId: string): Promise<LoadMapResult>
   activeLibraryMapId = entry.id;
   activeLibraryMapName = entry.name;
   activeLibraryMapData = snapshot;
-  activeLibraryMapViewKey = guard.scope.viewKey;
+  activeLibraryMapViewKey = viewKey;
   activeLibraryMapDirty = false;
   notifyCacheListeners();
   return { status: 'loaded', entry, snapshot };
@@ -631,7 +636,8 @@ export async function deleteMapFromNimiPc(entryId: string): Promise<DeleteMapRes
     throw new Error('Unable to delete mind map from Nimi PC.');
   }
 
-  reconcileStorageViewKey(guard.scope.viewKey);
+  const viewKey = resolveStorageViewKey(guard.scope);
+  reconcileStorageViewKey(viewKey);
   const storage = guard.scope.client.storage;
   const currentIndex = await readIndex(storage);
   const prevEntries = currentIndex?.entries ?? [];
@@ -656,7 +662,7 @@ export async function deleteMapFromNimiPc(entryId: string): Promise<DeleteMapRes
   }
 
   cachedState = {
-    viewKey: guard.scope.viewKey,
+    viewKey,
     entries: [...nextIndex.entries],
     revision: nextIndex.revision,
   };
