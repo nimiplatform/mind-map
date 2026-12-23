@@ -28,6 +28,7 @@
 import Editor from '@toast-ui/editor'
 import '@toast-ui/editor/dist/toastui-editor.css' // Editor's Style
 import { isMobile } from 'simple-mind-map/src/utils/index'
+import { disableToastUiUsageStatistics } from '@/nimi/toast-ui-privacy'
 
 // 节点备注内容设置
 export default {
@@ -86,11 +87,13 @@ export default {
 
     initEditor() {
       if (!this.editor) {
+        disableToastUiUsageStatistics()
         this.editor = new Editor({
           el: this.$refs.noteEditor,
           height: '500px',
           initialEditType: 'markdown',
-          previewStyle: 'vertical'
+          previewStyle: 'vertical',
+          usageStatistics: false
         })
       }
       this.editor.setMarkdown(this.note)

@@ -20,6 +20,7 @@
 <script>
 import Viewer from '@toast-ui/editor/dist/toastui-editor-viewer'
 import '@toast-ui/editor/dist/toastui-editor-viewer.css'
+import { disableToastUiUsageStatistics } from '@/nimi/toast-ui-privacy'
 
 // 节点备注内容显示
 export default {
@@ -116,8 +117,10 @@ export default {
     // 初始化编辑器
     initEditor() {
       if (!this.editor) {
+        disableToastUiUsageStatistics()
         this.editor = new Viewer({
-          el: this.$refs.noteContentWrap
+          el: this.$refs.noteContentWrap,
+          usageStatistics: false
         })
       }
     }

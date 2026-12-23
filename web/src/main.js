@@ -1,3 +1,4 @@
+import { disableToastUiUsageStatistics } from '@/nimi/toast-ui-privacy'
 import Vue from 'vue'
 import App from './App.vue'
 import router from './router'
@@ -19,6 +20,9 @@ const bus = new Vue()
 Vue.prototype.$bus = bus
 Vue.use(ElementUI)
 Vue.use(VueViewer)
+
+// Disable Toast UI usageStatistics telemetry before any component mounts.
+disableToastUiUsageStatistics()
 
 // Passive Nimi lifecycle attach (never prompts or opens Nimi Center on cold load).
 initNimiLifecycle()
