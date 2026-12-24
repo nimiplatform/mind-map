@@ -37,5 +37,5 @@ All AI model routing and credentials are managed in Nimi Center on your Nimi PC.
 ## Help and source
 
 - Nimi adaptation repository: https://github.com/nimiplatform/mind-map
-- Issue tracker and support: https://github.com/nimiplatform/mind-map/issues
+- Issue tracker and support: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream Simple Mind Map project (MIT): https://github.com/wanglin2/mind-map

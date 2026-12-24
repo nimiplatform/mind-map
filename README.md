@@ -1,3 +1,9 @@
+> **Nimi 独立适配版** · 原项目 [wanglin2/mind-map](https://github.com/wanglin2/mind-map)
+>
+> 本分支由 Nimi 维护，并非原项目官方发行，也不代表原项目方背书。[向 Nimi 反馈本版问题](https://github.com/nimiplatform/nimi/issues)。
+>
+> 欢迎原项目方接续维护。即使许可允许继续使用，我们也会按原项目方的意愿撤下适配版。[开源适配原则](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.zh-CN.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 <h1 align="center">Simple mind map | 思绪思维导图</h1>
 
 [![npm-version](https://img.shields.io/npm/v/simple-mind-map)](https://www.npmjs.com/package/simple-mind-map)

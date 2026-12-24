@@ -37,5 +37,5 @@
 ## 帮助与源码
 
 - Nimi 适配仓库：https://github.com/nimiplatform/mind-map
-- 问题反馈与支持：https://github.com/nimiplatform/mind-map/issues
+- 问题反馈与支持：[Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - 上游 Simple Mind Map 项目（MIT）：https://github.com/wanglin2/mind-map
